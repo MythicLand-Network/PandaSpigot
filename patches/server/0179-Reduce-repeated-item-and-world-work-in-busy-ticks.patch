@@ -1,0 +1,211 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sun, 29 Nov 2026 11:08:34 +0800
+Subject: [PATCH] Reduce repeated item and world work in busy ticks
+
+
+diff --git a/src/main/java/net/minecraft/server/EntityItem.java b/src/main/java/net/minecraft/server/EntityItem.java
+index 47272471c8477cb34720b116c212cd3f61f4735f..7996506b410cedf10e28b2b53abca658d9b9ee16 100644
+--- a/src/main/java/net/minecraft/server/EntityItem.java
++++ b/src/main/java/net/minecraft/server/EntityItem.java
+@@ -168,18 +168,20 @@ public class EntityItem extends Entity {
+                 if (this.age != -32768 && entityitem.age != -32768) {
+                     if (itemstack1.getItem() != itemstack.getItem()) {
+                         return false;
++                    // PandaSpigot start - Reject impossible merges before comparing potentially large item tags.
++                    } else if (itemstack1.getItem() == null) {
++                        return false;
++                    } else if (itemstack1.count + itemstack.count > itemstack1.getMaxStackSize()) {
++                        return false;
++                    // PandaSpigot end
+                     } else if (itemstack1.hasTag() ^ itemstack.hasTag()) {
+                         return false;
+                     } else if (itemstack1.hasTag() && !itemstack1.getTag().equals(itemstack.getTag())) {
+                         return false;
+-                    } else if (itemstack1.getItem() == null) {
+-                        return false;
+                     } else if (itemstack1.getItem().k() && itemstack1.getData() != itemstack.getData()) {
+                         return false;
+                     } else if (itemstack1.count < itemstack.count) {
+                         return entityitem.a(this);
+-                    } else if (itemstack1.count + itemstack.count > itemstack1.getMaxStackSize()) {
+-                        return false;
+                     } else {
+                         // Spigot start
+                         if (org.bukkit.craftbukkit.event.CraftEventFactory.callItemMergeEvent(entityitem, this).isCancelled()) return false; // CraftBukkit
+diff --git a/src/main/java/net/minecraft/server/GameRules.java b/src/main/java/net/minecraft/server/GameRules.java
+index ef8284c476dfd334b2b94ded3d5e02569872cce6..a0668b64dca97c74e990498accd76f01d3983bb2 100644
+--- a/src/main/java/net/minecraft/server/GameRules.java
++++ b/src/main/java/net/minecraft/server/GameRules.java
+@@ -6,6 +6,7 @@ import java.util.TreeMap;
+ public class GameRules {
+ 
+     private java.util.Map<String, GameRules.GameRuleValue> a = new java.util.LinkedHashMap<>(); // PandaSpigot - Replace TreeMap with LinkedHashMap
++    private GameRules.GameRuleValue randomTickSpeed; // PandaSpigot - Avoid a map lookup for every ticking chunk
+ 
+     public GameRules() {
+         this.a("doFireTick", "true", GameRules.EnumGameRuleType.BOOLEAN_VALUE);
+@@ -26,7 +27,11 @@ public class GameRules {
+     }
+ 
+     public void a(String s, String s1, GameRules.EnumGameRuleType gamerules_enumgameruletype) {
+-        this.a.put(s, new GameRules.GameRuleValue(s1, gamerules_enumgameruletype));
++        // PandaSpigot start - Keep the frequently read rule connected to its mutable value.
++        GameRules.GameRuleValue value = new GameRules.GameRuleValue(s1, gamerules_enumgameruletype);
++        this.a.put(s, value);
++        if ("randomTickSpeed".equals(s)) this.randomTickSpeed = value;
++        // PandaSpigot end
+     }
+ 
+     public void set(String s, String s1) {
+@@ -53,6 +58,7 @@ public class GameRules {
+     }
+ 
+     public int c(String s) {
++        if ("randomTickSpeed".equals(s)) return this.randomTickSpeed.c(); // PandaSpigot
+         GameRules.GameRuleValue gamerules_gamerulevalue = (GameRules.GameRuleValue) this.a.get(s);
+ 
+         return gamerules_gamerulevalue != null ? gamerules_gamerulevalue.c() : 0;
+diff --git a/src/main/java/net/minecraft/server/NBTTagCompound.java b/src/main/java/net/minecraft/server/NBTTagCompound.java
+index 8593cc8e5cf74c72524e1df0f78a1832b25e2659..592dad621d010eceff7dc83c4683f1f68b6c9339 100644
+--- a/src/main/java/net/minecraft/server/NBTTagCompound.java
++++ b/src/main/java/net/minecraft/server/NBTTagCompound.java
+@@ -315,10 +315,11 @@ public class NBTTagCompound extends NBTBase {
+ 
+     @Override
+     public boolean equals(Object object) {
++        if (this == object) return true; // PandaSpigot
+         if (super.equals(object)) {
+             NBTTagCompound nbttagcompound = (NBTTagCompound) object;
+ 
+-            return this.map.entrySet().equals(nbttagcompound.map.entrySet());
++            return this.map.equals(nbttagcompound.map); // PandaSpigot - Compare values directly without entry wrappers
+         } else {
+             return false;
+         }
+diff --git a/src/main/java/net/minecraft/server/PlayerInventory.java b/src/main/java/net/minecraft/server/PlayerInventory.java
+index 76fa51d97e9a938d4198bbe657d77900f6327744..c72f39e67ca8c2bb236af076460fc72874926899 100644
+--- a/src/main/java/net/minecraft/server/PlayerInventory.java
++++ b/src/main/java/net/minecraft/server/PlayerInventory.java
+@@ -85,6 +85,9 @@ public class PlayerInventory implements IInventory {
+ 
+     // CraftBukkit start - Watch method above! :D
+     public int canHold(ItemStack itemstack) {
++        if (itemstack.count > 0 && itemstack.getItem() != null && itemstack.getMaxStackSize() == 1) { // PandaSpigot
++            return this.getFirstEmptySlotIndex() >= 0 ? itemstack.count : 0;
++        }
+         int remains = itemstack.count;
+         for (int i = 0; i < this.items.length; ++i) {
+             if (this.items[i] == null) return itemstack.count;
+diff --git a/src/main/java/org/bukkit/craftbukkit/CraftChunk.java b/src/main/java/org/bukkit/craftbukkit/CraftChunk.java
+index c2f902c15e27da820a2d7c0aaad6d32429e1c6ff..83712a69947e9eeab71192c07369ee8cc7d896cf 100644
+--- a/src/main/java/org/bukkit/craftbukkit/CraftChunk.java
++++ b/src/main/java/org/bukkit/craftbukkit/CraftChunk.java
+@@ -20,6 +20,7 @@ public class CraftChunk implements Chunk {
+     private final int z;
+     private static final byte[] emptyData = new byte[2048];
+     private static final short[] emptyBlockIDs = new short[4096];
++    private static final Entity[] emptyEntities = new Entity[0]; // PandaSpigot
+     private static final byte[] emptySkyLight = new byte[2048];
+ 
+     public CraftChunk(net.minecraft.server.Chunk chunk) {
+@@ -83,11 +84,13 @@ public class CraftChunk implements Chunk {
+             count += chunk.entitySlices[i].size();
+         }
+ 
++        if (count == 0) return emptyEntities; // PandaSpigot - Skip all slice iterators on empty chunks
+         Entity[] entities = new Entity[count];
+ 
+         for (int i = 0; i < 16; i++) {
+ 
+             // PandaSpigot start - speed up (was with chunk.entitySlices[i].toArray() and cast checks which costs a lot of performance if called often)
++            if (chunk.entitySlices[i].isEmpty()) continue; // PandaSpigot
+             for (net.minecraft.server.Entity entity : chunk.entitySlices[i]) {
+                 if (entity == null) {
+                     continue;
+diff --git a/src/test/java/net/minecraft/server/TickHotPathTest.java b/src/test/java/net/minecraft/server/TickHotPathTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..8623a813c0ad51bed58f404abc58ccacbc8e6461
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/TickHotPathTest.java
+@@ -0,0 +1,80 @@
++package net.minecraft.server;
++
++import java.lang.reflect.Method;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class TickHotPathTest extends AbstractTestingBase {
++    @Test
++    public void randomTickSpeedFollowsUpdatesReplacementsAndWorldData() {
++        GameRules rules = new GameRules();
++        rules.set("randomTickSpeed", "7");
++        assertEquals(7, rules.c(new String("randomTickSpeed")));
++        rules.a("randomTickSpeed", "11", GameRules.EnumGameRuleType.NUMERICAL_VALUE);
++        assertEquals(11, rules.c("randomTickSpeed"));
++        NBTTagCompound saved = rules.a();
++        saved.setString("randomTickSpeed", "0");
++        rules.a(saved);
++        assertEquals(0, rules.c("randomTickSpeed"));
++        assertEquals("0", rules.get("randomTickSpeed"));
++        assertEquals(0, rules.c("missingRule"));
++    }
++
++    @Test
++    public void compoundEqualityPreservesNestedValuesAndInsertionOrderIndependence() {
++        NBTTagCompound left = new NBTTagCompound();
++        NBTTagCompound nested = new NBTTagCompound();
++        nested.setByteArray("payload", new byte[]{1, 2, 3});
++        left.set("nested", nested);
++        left.setInt("count", 4);
++        NBTTagCompound right = new NBTTagCompound();
++        right.setInt("count", 4);
++        right.set("nested", nested.clone());
++        assertEquals(left, left);
++        assertEquals(left, right);
++        assertEquals(left.hashCode(), right.hashCode());
++        right.getCompound("nested").setByteArray("payload", new byte[]{1, 2, 4});
++        assertNotEquals(left, right);
++        assertNotEquals(left, null);
++        assertNotEquals(left, new NBTTagInt(4));
++    }
++
++    @Test
++    public void unstackablePickupRequiresAnEmptyMainInventorySlot() {
++        PlayerInventory inventory = new PlayerInventory(null);
++        java.util.Arrays.fill(inventory.items, new ItemStack(Items.DIAMOND_SWORD));
++        ItemStack dropped = new ItemStack(Items.DIAMOND_SWORD, 3);
++        assertEquals(0, inventory.canHold(dropped));
++        inventory.items[inventory.items.length - 1] = null;
++        assertEquals(dropped.count, inventory.canHold(dropped));
++        java.util.Arrays.fill(inventory.items, new ItemStack(Items.DIAMOND, 64));
++        inventory.items[0] = new ItemStack(Items.DIAMOND, 63);
++        assertEquals(1, inventory.canHold(new ItemStack(Items.DIAMOND, 3)));
++    }
++
++    @Test
++    public void unstackableDropsDoNotCompareTags() throws Exception {
++        ItemStack first = new ItemStack(Items.DIAMOND_SWORD);
++        ItemStack second = new ItemStack(Items.DIAMOND_SWORD);
++        first.setTag(new UnreadableTag());
++        second.setTag(new UnreadableTag());
++        EntityItem left = new EntityItem(null, 0, 0, 0, first);
++        EntityItem right = new EntityItem(null, 0, 0, 0, second);
++        Method merge = EntityItem.class.getDeclaredMethod("a", EntityItem.class);
++        merge.setAccessible(true);
++        assertEquals(false, merge.invoke(left, right));
++        assertFalse(left.dead);
++        assertFalse(right.dead);
++        assertEquals(1, first.count);
++        assertEquals(1, second.count);
++    }
++
++    private static final class UnreadableTag extends NBTTagCompound {
++        @Override
++        public boolean equals(Object other) {
++            throw new AssertionError("An impossible merge must not compare item tags");
++        }
++    }
++}

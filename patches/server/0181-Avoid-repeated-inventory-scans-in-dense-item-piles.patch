@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sun, 29 Nov 2026 11:51:43 +0800
+Subject: [PATCH] Avoid repeated inventory scans in dense item piles
+
+
+diff --git a/src/main/java/net/minecraft/server/EntityHuman.java b/src/main/java/net/minecraft/server/EntityHuman.java
+index 53f558dbb5cced5a50eee846044d54dc86059671..5b4e3dddbe72162733b2b86a58ad3d402f105508 100644
+--- a/src/main/java/net/minecraft/server/EntityHuman.java
++++ b/src/main/java/net/minecraft/server/EntityHuman.java
+@@ -435,20 +435,25 @@ public abstract class EntityHuman extends EntityLiving {
+             List list = this.world.getEntities(this, axisalignedbb);
+ 
+             if (this.ae()) { // Spigot: Add this.ae() condition (second !this.isDead near bottom of EntityLiving)
+-            for (int i = 0; i < list.size(); ++i) {
+-                Entity entity = (Entity) list.get(i);
+-
+-                if (!entity.dead) {
+-                    this.d(entity);
+-                }
+-            }
++                this.collideWithNearbyEntities(list);
+             } // Spigot 
+         }
+ 
+     }
+ 
+-    private void d(Entity entity) {
+-        entity.d(this);
++    void collideWithNearbyEntities(List<Entity> entities) {
++        boolean inventoryFull = false;
++        for (int i = 0; i < entities.size(); i++) {
++            Entity entity = entities.get(i);
++            if (entity.dead) continue;
++            if (entity.getClass() == EntityItem.class) {
++                inventoryFull = ((EntityItem) entity).tryPickup(this, inventoryFull);
++            } else {
++                // Other entity callbacks may change inventory contents.
++                inventoryFull = false;
++                entity.d(this);
++            }
++        }
+     }
+ 
+     public int getScore() {
+diff --git a/src/main/java/net/minecraft/server/EntityItem.java b/src/main/java/net/minecraft/server/EntityItem.java
+index 7996506b410cedf10e28b2b53abca658d9b9ee16..36e92901bf7a281e0c2e071e17de4fc29360ed50 100644
+--- a/src/main/java/net/minecraft/server/EntityItem.java
++++ b/src/main/java/net/minecraft/server/EntityItem.java
+@@ -301,15 +301,25 @@ public class EntityItem extends Entity {
+     }
+ 
+     public void d(EntityHuman entityhuman) {
++        this.tryPickup(entityhuman, false);
++    }
++
++    // A full inventory can be reused across consecutive rejected drops until a callback runs.
++    boolean tryPickup(EntityHuman entityhuman, boolean inventoryFull) {
++        if (this.pickupDelay > 0) return inventoryFull;
+         if (!this.world.isClientSide) {
+             ItemStack itemstack = this.getItemStack();
+             int i = itemstack.count;
++            boolean requiresEmptySlot = i > 0 && itemstack.getItem() != null && itemstack.getMaxStackSize() == 1
++                    && !entityhuman.abilities.canInstantlyBuild;
++            if (requiresEmptySlot && inventoryFull) return true;
+ 
+             // CraftBukkit start - fire PlayerPickupItemEvent
+             int canHold = entityhuman.inventory.canHold(itemstack);
++            if (canHold == 0 && requiresEmptySlot) return true;
+             int remaining = itemstack.count - canHold;
+ 
+-            if (this.pickupDelay <= 0 && canHold > 0) {
++            if (canHold > 0) {
+                 itemstack.count = canHold;
+                 PlayerPickupItemEvent event = new PlayerPickupItemEvent((org.bukkit.entity.Player) entityhuman.getBukkitEntity(), (org.bukkit.entity.Item) this.getBukkitEntity(), remaining);
+                 // event.setCancelled(!entityhuman.canPickUpLoot); TODO
+@@ -317,7 +327,7 @@ public class EntityItem extends Entity {
+                 //itemstack.count = canHold + remaining; // PandaSpigot - move down after new event
+ 
+                 if (event.isCancelled()) {
+-                    return;
++                    return false;
+                 }
+                 // PandaSpigot start - EntityPickupItemEvent
+                 // Call newer event afterwards
+@@ -325,7 +335,7 @@ public class EntityItem extends Entity {
+                 // event.setCancelled(!entityhuman.canPickUpLoot); TODO
+                 this.world.getServer().getPluginManager().callEvent(entityEvent);
+                 if (entityEvent.isCancelled()) {
+-                    return;
++                    return false;
+                 }
+                 itemstack.count = canHold + remaining;
+                 // PandaSpigot end
+@@ -375,6 +385,7 @@ public class EntityItem extends Entity {
+             }
+ 
+         }
++        return false;
+     }
+ 
+     public String getName() {
+diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+index 7de2cf08dd73aed16d13677125f90741621e81ba..de9cb1da22790d811306c22ef6df3dd09cd0d342 100644
+--- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
++++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+@@ -518,6 +518,45 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+         field.set(target, value);
+     }
+ 
++    @org.junit.Test
++    public void stackedPlayersScanFullInventoriesOncePerUninterruptedPile() throws Exception {
++        WorldServer world = allocate(WorldServer.class);
++        java.util.List<Entity> contacts = new java.util.ArrayList<>();
++        int[] callbacks = {0};
++        for (int i = 0; i < 64; i++) {
++            EntityItem drop = new EntityItem(null, 0, 0, 0, new ItemStack(Items.IRON_SWORD));
++            drop.world = world;
++            contacts.add(drop);
++            if (i == 31) {
++                contacts.add(new EntityItem(null, 0, 0, 0, new ItemStack(Items.DIAMOND)) {
++                    @Override public void d(EntityHuman player) { callbacks[0]++; }
++                });
++            }
++        }
++        EntityItem delayed = new EntityItem(null, 0, 0, 0, new ItemStack(Items.IRON_SWORD));
++        delayed.pickupDelay = 10;
++        contacts.add(0, delayed);
++        int[] scans = {0};
++        for (int i = 0; i < 16; i++) {
++            EntityPlayer player = allocate(EntityPlayer.class);
++            player.abilities = new PlayerAbilities();
++            player.inventory = new PlayerInventory(player) {
++                @Override public int canHold(ItemStack item) {
++                    scans[0]++;
++                    return super.canHold(item);
++                }
++            };
++            java.util.Arrays.fill(player.inventory.items, new ItemStack(Blocks.COBBLESTONE, 64));
++            player.collideWithNearbyEntities(contacts);
++        }
++        assertEquals(32, scans[0]);
++        assertEquals(16, callbacks[0]);
++        for (Entity entity : contacts) {
++            assertFalse(entity.dead);
++            assertEquals(1, ((EntityItem) entity).getItemStack().count);
++        }
++    }
++
+     private static <T> T allocate(Class<T> type) throws Exception {
+         Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+         Field field = unsafe.getDeclaredField("theUnsafe");

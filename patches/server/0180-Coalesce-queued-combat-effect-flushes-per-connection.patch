@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sun, 29 Nov 2026 11:08:34 +0800
+Subject: [PATCH] Coalesce queued combat effect flushes per connection
+
+
+diff --git a/src/main/java/net/minecraft/server/NetworkFlushHandler.java b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
+index 350050ed25c07d5e3baadfb8e690bc0c218e584b..753df60e6e9347595916b4f2a3e936e1718df8d3 100644
+--- a/src/main/java/net/minecraft/server/NetworkFlushHandler.java
++++ b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
+@@ -11,22 +11,22 @@ import java.util.concurrent.RejectedExecutionException;
+ 
+ final class NetworkFlushHandler extends ChannelOutboundHandlerAdapter {
+     private volatile boolean pendingWrites;
+-    private boolean animationFlushQueued;
++    private boolean effectFlushQueued;
+ 
+-    ChannelFuture writeAnimation(Channel channel, Packet animation) {
+-        ChannelFuture written = channel.write(animation);
+-        if (this.animationFlushQueued) return written;
++    ChannelFuture writeCombatEffect(Channel channel, Packet packet) {
++        ChannelFuture written = channel.write(packet);
++        if (this.effectFlushQueued) return written;
+ 
+-        this.animationFlushQueued = true;
+-        // A busy viewer can receive several swings in this loop turn. An intervening urgent flush
++        this.effectFlushQueued = true;
++        // A viewer can receive swings, sounds and hurt effects in one loop turn. An urgent flush
+         // still takes effect immediately and the queued task then has nothing to flush.
+         try {
+             channel.pipeline().channel().eventLoop().execute(() -> {
+-                this.animationFlushQueued = false;
++                this.effectFlushQueued = false;
+                 if (this.pendingWrites) channel.flush();
+             });
+         } catch (RejectedExecutionException rejected) {
+-            this.animationFlushQueued = false;
++            this.effectFlushQueued = false;
+             channel.flush();
+         }
+         return written;
+diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
+index 2ae9c45f89e0fb2c3a6168db8ae265e885c48956..f8ae2cc0f73973706906a75134c025bb4fb36baa 100644
+--- a/src/main/java/net/minecraft/server/NetworkManager.java
++++ b/src/main/java/net/minecraft/server/NetworkManager.java
+@@ -369,8 +369,10 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+                     try {
+                     // PandaSpigot end
+                     ChannelFuture channelfuture;
+-                    if (broadcastAnimation) {
+-                        channelfuture = flushHandler.writeAnimation(NetworkManager.this.channel, packet);
++                    if (flush && flushConditional == null && (packet instanceof PacketPlayOutAnimation
++                            || packet instanceof PacketPlayOutNamedSoundEffect || packet instanceof PacketPlayOutEntityStatus)
++                            && NetworkManager.this.channel.pipeline().channel().eventLoop().inEventLoop()) {
++                        channelfuture = flushHandler.writeCombatEffect(NetworkManager.this.channel, packet);
+                     } else {
+                         channelfuture = flush ? NetworkManager.this.channel.writeAndFlush(packet) : NetworkManager.this.channel.write(packet);
+                     }
+diff --git a/src/test/java/net/minecraft/server/NetworkFlushTest.java b/src/test/java/net/minecraft/server/NetworkFlushTest.java
+index 888745f50e6f01e95b493a2c562e74c7f6ca9b7d..ab0590a07c3c4fe9cffdb1a33044fed2895e86bb 100644
+--- a/src/test/java/net/minecraft/server/NetworkFlushTest.java
++++ b/src/test/java/net/minecraft/server/NetworkFlushTest.java
+@@ -164,7 +164,59 @@ public class NetworkFlushTest extends AbstractTestingBase {
+     }
+ 
+     @Test
+-    public void queuedAnimationsShareAFlushAndUrgentWritesStillFlushImmediately() throws Exception {
++    public void networkManagerCoalescesAQueuedBurstWithoutDroppingEffects() throws Exception {
++        Field config = PandaSpigotConfig.class.getDeclaredField("config");
++        config.setAccessible(true);
++        Object previous = config.get(null);
++        DefaultEventLoop loop = new DefaultEventLoop();
++        LocalChannel channel = new LocalChannel();
++        java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
++        List<Packet> sent = new ArrayList<>();
++        List<Object> received = new ArrayList<>();
++        CountingFlush counter = new CountingFlush() {
++            @Override
++            public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
++                received.add(message);
++                promise.setSuccess();
++            }
++        };
++        try {
++            config.set(null, new PandaSpigotConfig());
++            NetworkManager network = new NetworkManager(EnumProtocolDirection.SERVERBOUND);
++            loop.register(channel).sync();
++            channel.pipeline().addLast(network);
++            loop.submit(() -> channel.pipeline().fireChannelActive()).sync();
++            channel.pipeline().addFirst(counter);
++            channel.attr(NetworkManager.c).set(EnumProtocol.PLAY);
++            loop.execute(() -> {
++                try {
++                    release.await();
++                } catch (InterruptedException interrupted) {
++                    Thread.currentThread().interrupt();
++                }
++            });
++            for (int i = 0; i < 32; ++i) {
++                sent.add(new PacketPlayOutAnimation());
++                sent.add(new PacketPlayOutNamedSoundEffect());
++                sent.add(new PacketPlayOutEntityStatus());
++            }
++            for (Packet packet : sent) network.handle(packet);
++            release.countDown();
++            loop.submit(() -> {}).sync();
++            loop.submit(() -> {
++                assertEquals(sent, received);
++                assertEquals(1, counter.flushes);
++            }).sync();
++        } finally {
++            release.countDown();
++            channel.close().sync();
++            loop.shutdownGracefully(0, 0, java.util.concurrent.TimeUnit.MILLISECONDS).sync();
++            config.set(null, previous);
++        }
++    }
++
++    @Test
++    public void queuedCombatEffectsShareAFlushAndUrgentWritesStillFlushImmediately() throws Exception {
+         DefaultEventLoop loop = new DefaultEventLoop();
+         LocalChannel channel = new LocalChannel();
+         List<Object> messages = new ArrayList<>();
+@@ -177,25 +229,27 @@ public class NetworkFlushTest extends AbstractTestingBase {
+         };
+         NetworkFlushHandler handler = new NetworkFlushHandler();
+         Packet first = new PacketPlayOutAnimation();
+-        Packet second = new PacketPlayOutAnimation();
++        Packet second = new PacketPlayOutNamedSoundEffect();
++        Packet status = new PacketPlayOutEntityStatus();
+         Packet urgent = new PacketPlayOutKeepAlive(7);
+         try {
+             loop.register(channel).sync();
+             channel.pipeline().addLast(counter, handler);
+             loop.submit(() -> {
+-                handler.writeAnimation(channel, first);
+-                handler.writeAnimation(channel, second);
++                handler.writeCombatEffect(channel, first);
++                handler.writeCombatEffect(channel, second);
++                handler.writeCombatEffect(channel, status);
+                 assertEquals(0, counter.flushes);
+             }).sync();
+             loop.submit(() -> {
+                 assertEquals(1, counter.flushes);
+-                handler.writeAnimation(channel, first);
++                handler.writeCombatEffect(channel, first);
+                 channel.writeAndFlush(urgent);
+                 assertEquals(2, counter.flushes);
+             }).sync();
+             loop.submit(() -> {
+                 assertEquals(2, counter.flushes);
+-                assertEquals(Arrays.asList(first, second, first, urgent), messages);
++                assertEquals(Arrays.asList(first, second, status, first, urgent), messages);
+             }).sync();
+         } finally {
+             channel.close().sync();

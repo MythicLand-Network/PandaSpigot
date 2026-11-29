@@ -1,0 +1,1822 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sun, 29 Nov 2026 15:50:00 +0800
+Subject: [PATCH] Reduce observer and view work during crowded combat returns
+
+
+diff --git a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
+index cd7aa50fb7e35c63ed4214c85923678d11425876..64810ca052ba25922d8ddd03f736ff3700019e04 100644
+--- a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
++++ b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
+@@ -159,6 +159,10 @@ public class PandaSpigotConfig {
+     public int chunkUnloadMaxChunksPerTick = 100;
+     public double chunkUnloadMaxMillisPerTick = 2.0;
+     public int chunkSendMaxPendingBytes = 65536;
++    @Comment("Optional server-only root NBT key omitted from native observer equipment and dropped-item packets. Inventory and plugin-created packets retain all tags.")
++    public String trackingEquipmentPrivateTag = "";
++    @Comment("Batch observer survival/adventure tab-list updates within each tick. The player's own mode remains immediate.")
++    public boolean batchGameModeUpdates = false;
+     @Comment("Send outer view chunks after joining or teleporting in staggered batches. The nearby 3x3 keeps priority.")
+     public boolean paceOuterChunksAfterTeleport = false;
+     // PandaSpigot end
+diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
+index b425b24e45199ae610d23b9b343453e4b2ad30f5..3614befc1bd5680d79298d4de5c95ae877828c9c 100644
+--- a/src/main/java/net/minecraft/server/Chunk.java
++++ b/src/main/java/net/minecraft/server/Chunk.java
+@@ -750,6 +750,10 @@ public class Chunk {
+         }
+ 
+         entity.ad = true;
++        if ((entity.ae != this.locX || entity.ag != this.locZ) && this.world instanceof WorldServer) {
++            EntityTracker tracker = ((WorldServer) this.world).getTracker();
++            if (tracker != null) tracker.invalidateChunkEntries();
++        }
+         entity.ae = this.locX;
+         entity.af = k;
+         entity.ag = this.locZ;
+diff --git a/src/main/java/net/minecraft/server/DataWatcher.java b/src/main/java/net/minecraft/server/DataWatcher.java
+index 518e8f379d690b1f1b4d2374c875dd3dae22360e..1e182cabeba66694ac27e99417a7f9298a9fa22c 100644
+--- a/src/main/java/net/minecraft/server/DataWatcher.java
++++ b/src/main/java/net/minecraft/server/DataWatcher.java
+@@ -147,6 +147,10 @@ public class DataWatcher {
+     }
+ 
+     public List<DataWatcher.WatchableObject> b() {
++        return this.b("");
++    }
++
++    List<DataWatcher.WatchableObject> b(String privateTag) {
+         ArrayList arraylist = null;
+ 
+         if (this.e) {
+@@ -168,7 +172,7 @@ public class DataWatcher {
+                         datawatcher_watchableobject = new WatchableObject(
+                                 datawatcher_watchableobject.c(),
+                                 datawatcher_watchableobject.a(),
+-                                ( (ItemStack) datawatcher_watchableobject.b() ).cloneItemStack()
++                                copyMetadataItem((ItemStack) datawatcher_watchableobject.b(), privateTag)
+                         );
+                     }
+                     // Spigot end
+@@ -199,6 +203,14 @@ public class DataWatcher {
+     }
+ 
+     public List<DataWatcher.WatchableObject> c() {
++        return this.c("");
++    }
++
++    private static ItemStack copyMetadataItem(ItemStack item, String privateTag) {
++        return privateTag.isEmpty() ? item.cloneItemStack() : item.copyForTrackedEquipment(privateTag);
++    }
++
++    List<DataWatcher.WatchableObject> c(String privateTag) {
+         ArrayList arraylist = Lists.newArrayList(); // Spigot
+ 
+         // this.f.readLock().lock(); // PandaSpigot
+@@ -213,7 +225,7 @@ public class DataWatcher {
+                 watchableobject = new WatchableObject(
+                         watchableobject.c(),
+                         watchableobject.a(),
+-                        ( (ItemStack) watchableobject.b() ).cloneItemStack()
++                        copyMetadataItem((ItemStack) watchableobject.b(), privateTag)
+                 );
+                 arraylist.set( i, watchableobject );
+             }
+diff --git a/src/main/java/net/minecraft/server/EntityLiving.java b/src/main/java/net/minecraft/server/EntityLiving.java
+index 3539e7c87cc9fefc2f5762c39083defbd1d35e33..e90b5b60d08fd8d8f96a39dcb057f1acb3aa8d9d 100644
+--- a/src/main/java/net/minecraft/server/EntityLiving.java
++++ b/src/main/java/net/minecraft/server/EntityLiving.java
+@@ -1503,7 +1503,7 @@ public abstract class EntityLiving extends Entity {
+                 ItemStack itemstack1 = this.getEquipment(j);
+ 
+                 if (!ItemStack.matches(itemstack1, itemstack)) {
+-                    ((WorldServer) this.world).getTracker().a((Entity) this, (Packet) (new PacketPlayOutEntityEquipment(this.getId(), j, itemstack1)));
++                    ((WorldServer) this.world).getTracker().a(this, PacketPlayOutEntityEquipment.forTracking(this.getId(), j, itemstack1));
+                     if (itemstack != null) {
+                         this.c.a(itemstack.B());
+                     }
+diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index e7311785d201d6ea78749900db654c2d7ed4ac56..2dc7011e543d9d84b29812190375f4c28c350cb4 100644
+--- a/src/main/java/net/minecraft/server/EntityPlayer.java
++++ b/src/main/java/net/minecraft/server/EntityPlayer.java
+@@ -35,7 +35,7 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+     public final PlayerInteractManager playerInteractManager;
+     public double d;
+     public double e;
+-    public final List<ChunkCoordIntPair> chunkCoordIntPairQueue = Lists.newLinkedList();
++    public final List<ChunkCoordIntPair> chunkCoordIntPairQueue = new PendingChunkList();
+     int outerChunkPacingUntilTick; // PandaSpigot
+     int outerChunkSendPhase = -1; // PandaSpigot
+     public final java.util.Deque<Integer> removeQueue = new java.util.ArrayDeque<>(); // PandaSpigot
+@@ -287,7 +287,9 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+                         arraylist1.addAll(chunk.tileEntities.values()); // CraftBukkit - Get tile entities directly from the chunk instead of the world
+                         if (prioritizeNearby) this.chunkCoordIntPairQueue.remove(chunkcoordintpair);
+                         else iterator1.remove();
+-                        new io.papermc.paper.event.packet.PlayerChunkLoadEvent(chunk.bukkitChunk, this.getBukkitEntity()).callEvent(); // PandaSpigot
++                        if (io.papermc.paper.event.packet.PlayerChunkLoadEvent.getHandlerList().getRegisteredListeners().length != 0) {
++                            new io.papermc.paper.event.packet.PlayerChunkLoadEvent(chunk.bukkitChunk, this.getBukkitEntity()).callEvent();
++                        }
+                     }
+                 }
+             } else {
+@@ -296,25 +298,31 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+         }
+ 
+         if (!arraylist.isEmpty()) {
+-            if (arraylist.size() == 1) {
+-                this.playerConnection.sendPacket(new PacketPlayOutMapChunk((Chunk) arraylist.get(0), true, '\uffff'));
+-            } else {
+-                this.playerConnection.sendPacket(new PacketPlayOutMapChunkBulk(arraylist));
+-            }
++            NetworkManager network = this.playerConnection.networkManager;
++            boolean started = network.beginChunkFlushBatch();
++            try {
++                if (arraylist.size() == 1) {
++                    this.playerConnection.sendPacket(new PacketPlayOutMapChunk((Chunk) arraylist.get(0), true, '\uffff'));
++                } else {
++                    this.playerConnection.sendPacket(new PacketPlayOutMapChunkBulk(arraylist));
++                }
+ 
+-            Iterator iterator2 = arraylist1.iterator();
++                Iterator iterator2 = arraylist1.iterator();
+ 
+-            while (iterator2.hasNext()) {
+-                TileEntity tileentity = (TileEntity) iterator2.next();
++                while (iterator2.hasNext()) {
++                    TileEntity tileentity = (TileEntity) iterator2.next();
+ 
+-                this.a(tileentity);
+-            }
++                    this.a(tileentity);
++                }
+ 
+-            iterator2 = arraylist.iterator();
++                iterator2 = arraylist.iterator();
+ 
+-            while (iterator2.hasNext()) {
+-                chunk = (Chunk) iterator2.next();
+-                this.u().getTracker().a(this, chunk);
++                while (iterator2.hasNext()) {
++                    chunk = (Chunk) iterator2.next();
++                    this.u().getTracker().a(this, chunk);
++                }
++            } finally {
++                if (started) network.enableAutomaticFlush();
+             }
+         }
+         return prioritizeNearby ? 0 : arraylist.size(); // PandaSpigot - Only outer chunks consume the shared budget
+@@ -1000,6 +1008,13 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+         }
+     }
+ 
++    void updateSurvivalAdventureAbilities() {
++        if (this.playerConnection == null) return;
++        this.playerConnection.sendPacket(new PacketPlayOutAbilities(this.abilities));
++        // Both modes have the same native tracking predicates. Refresh potion metadata normally.
++        super.B();
++    }
++
+     public WorldServer u() {
+         return (WorldServer) this.world;
+     }
+diff --git a/src/main/java/net/minecraft/server/EntityTracker.java b/src/main/java/net/minecraft/server/EntityTracker.java
+index 75098c1f719c6ccb0d04389deb29c455f7e5a303..73d4007794ddfe1b2f136c16278decfc7af2a9d2 100644
+--- a/src/main/java/net/minecraft/server/EntityTracker.java
++++ b/src/main/java/net/minecraft/server/EntityTracker.java
+@@ -3,7 +3,10 @@ package net.minecraft.server;
+ import com.google.common.collect.Lists;
+ import com.google.common.collect.Sets;
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.Iterator;
++import java.util.List;
++import java.util.Map;
+ import java.util.Set;
+ import java.util.concurrent.Callable;
+ import org.apache.logging.log4j.LogManager;
+@@ -14,6 +17,7 @@ public class EntityTracker {
+     private static final Logger a = LogManager.getLogger();
+     private final WorldServer world;
+     private Set<EntityTrackerEntry> c = Sets.newHashSet();
++    private Map<Long, List<EntityTrackerEntry>> chunkEntries;
+     public IntHashMap<EntityTrackerEntry> trackedEntities = new IntHashMap();
+     private int e;
+ 
+@@ -111,6 +115,7 @@ public class EntityTracker {
+             EntityTrackerEntry entitytrackerentry = new EntityTrackerEntry(entity, i, j, flag);
+ 
+             this.c.add(entitytrackerentry);
++            this.invalidateChunkEntries();
+             this.trackedEntities.a(entity.getId(), entitytrackerentry);
+             entitytrackerentry.scanPlayers(this.world.players);
+         } catch (Throwable throwable) {
+@@ -165,12 +170,14 @@ public class EntityTracker {
+ 
+         if (entitytrackerentry1 != null) {
+             this.c.remove(entitytrackerentry1);
++            this.invalidateChunkEntries();
+             entitytrackerentry1.a();
+         }
+ 
+     }
+ 
+     public void updatePlayers() {
++        this.invalidateChunkEntries();
+         ArrayList arraylist = Lists.newArrayList();
+         Iterator iterator = this.c.iterator();
+ 
+@@ -249,6 +256,32 @@ public class EntityTracker {
+     }
+ 
+     public void a(EntityPlayer entityplayer, Chunk chunk) {
++        if (this.chunkEntries == null) {
++            this.chunkEntries = new HashMap<>();
++            for (EntityTrackerEntry entry : this.c) {
++                long key = ChunkCoordIntPair.a(entry.tracker.ae, entry.tracker.ag);
++                this.chunkEntries.computeIfAbsent(key, ignored -> new ArrayList<>()).add(entry);
++            }
++        }
++        List<EntityTrackerEntry> entries = this.chunkEntries.get(ChunkCoordIntPair.a(chunk.locX, chunk.locZ));
++        if (entries == null) return;
++        Map<Long, List<EntityTrackerEntry>> index = this.chunkEntries;
++        for (EntityTrackerEntry entry : entries) {
++            if (entry.tracker == entityplayer) continue;
++            entry.updatePlayer(entityplayer);
++            if (this.chunkEntries != index) {
++                // A plugin changed the tracker while handling a packet. Reconcile from the live set.
++                this.scanChunk(entityplayer, chunk);
++                return;
++            }
++        }
++    }
++
++    void invalidateChunkEntries() {
++        this.chunkEntries = null;
++    }
++
++    private void scanChunk(EntityPlayer entityplayer, Chunk chunk) {
+         Iterator iterator = this.c.iterator();
+ 
+         while (iterator.hasNext()) {
+diff --git a/src/main/java/net/minecraft/server/EntityTrackerEntry.java b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
+index 05034b0c6e746a9bf5a38733b1efa7a245dd8ccd..09b5d657842e68701a5982773d1e4eef74b3eeff 100644
+--- a/src/main/java/net/minecraft/server/EntityTrackerEntry.java
++++ b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
+@@ -392,7 +392,7 @@ public class EntityTrackerEntry {
+         DataWatcher datawatcher = this.tracker.getDataWatcher();
+ 
+         if (datawatcher.a()) {
+-            this.broadcastIncludingSelf(new PacketPlayOutEntityMetadata(this.tracker.getId(), datawatcher, false));
++            this.broadcastIncludingSelf(PacketPlayOutEntityMetadata.forTracking(this.tracker, false));
+         }
+ 
+         if (this.tracker instanceof EntityLiving) {
+@@ -470,82 +470,88 @@ public class EntityTrackerEntry {
+                     entityplayer.removeQueue.remove(Integer.valueOf(this.tracker.getId()));
+                     // CraftBukkit end
+                     this.trackedPlayerMap.put(entityplayer, true); // PaperBukkit
+-                    Packet packet = this.c();
++                    NetworkManager network = entityplayer.playerConnection.networkManager;
++                    boolean started = network.beginChunkFlushBatch();
++                    try {
++                        Packet packet = this.c();
+ 
+-                    entityplayer.playerConnection.sendPacket(packet);
+-                    if (!this.tracker.getDataWatcher().d() && !(packet instanceof PacketPlayOutSpawnEntityLiving)
+-                        && !(packet instanceof PacketPlayOutNamedEntitySpawn)) { // PandaSpigot - Spawn packets already include metadata
+-                        entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityMetadata(this.tracker.getId(), this.tracker.getDataWatcher(), true));
+-                    }
++                        entityplayer.playerConnection.sendPacket(packet);
++                        if (!this.tracker.getDataWatcher().d() && !(packet instanceof PacketPlayOutSpawnEntityLiving)
++                            && !(packet instanceof PacketPlayOutNamedEntitySpawn)) { // PandaSpigot - Spawn packets already include metadata
++                            entityplayer.playerConnection.sendPacket(PacketPlayOutEntityMetadata.forTracking(this.tracker, true));
++                        }
+ 
+-                    NBTTagCompound nbttagcompound = this.tracker.getNBTTag();
++                        NBTTagCompound nbttagcompound = this.tracker.getNBTTag();
+ 
+-                    if (nbttagcompound != null) {
+-                        entityplayer.playerConnection.sendPacket(new PacketPlayOutUpdateEntityNBT(this.tracker.getId(), nbttagcompound));
+-                    }
++                        if (nbttagcompound != null) {
++                            entityplayer.playerConnection.sendPacket(new PacketPlayOutUpdateEntityNBT(this.tracker.getId(), nbttagcompound));
++                        }
+ 
+-                    if (this.tracker instanceof EntityLiving) {
+-                        AttributeMapServer attributemapserver = (AttributeMapServer) ((EntityLiving) this.tracker).getAttributeMap();
+-                        Collection collection = attributemapserver.c();
++                        if (this.tracker instanceof EntityLiving) {
++                            AttributeMapServer attributemapserver = (AttributeMapServer) ((EntityLiving) this.tracker).getAttributeMap();
++                            Collection collection = attributemapserver.c();
+ 
+-                        // CraftBukkit start - If sending own attributes send scaled health instead of current maximum health
+-                        if (this.tracker.getId() == entityplayer.getId()) {
+-                            ((EntityPlayer) this.tracker).getBukkitEntity().injectScaledMaxHealth(collection, false);
+-                        }
+-                        // CraftBukkit end
++                            // CraftBukkit start - If sending own attributes send scaled health instead of current maximum health
++                            if (this.tracker.getId() == entityplayer.getId()) {
++                                ((EntityPlayer) this.tracker).getBukkitEntity().injectScaledMaxHealth(collection, false);
++                            }
++                            // CraftBukkit end
+ 
+-                        if (!collection.isEmpty()) {
+-                            entityplayer.playerConnection.sendPacket(new PacketPlayOutUpdateAttributes(this.tracker.getId(), collection));
++                            if (!collection.isEmpty()) {
++                                entityplayer.playerConnection.sendPacket(new PacketPlayOutUpdateAttributes(this.tracker.getId(), collection));
++                            }
+                         }
+-                    }
+ 
+-                    this.j = this.tracker.motX;
+-                    this.k = this.tracker.motY;
+-                    this.l = this.tracker.motZ;
+-                    if (this.u && !(packet instanceof PacketPlayOutSpawnEntityLiving)) {
+-                        entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityVelocity(this.tracker.getId(), this.tracker.motX, this.tracker.motY, this.tracker.motZ));
+-                    }
++                        this.j = this.tracker.motX;
++                        this.k = this.tracker.motY;
++                        this.l = this.tracker.motZ;
++                        if (this.u && !(packet instanceof PacketPlayOutSpawnEntityLiving)) {
++                            entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityVelocity(this.tracker.getId(), this.tracker.motX, this.tracker.motY, this.tracker.motZ));
++                        }
+ 
+-                    if (this.tracker.vehicle != null) {
+-                        entityplayer.playerConnection.sendPacket(new PacketPlayOutAttachEntity(0, this.tracker, this.tracker.vehicle));
+-                    }
++                        if (this.tracker.vehicle != null) {
++                            entityplayer.playerConnection.sendPacket(new PacketPlayOutAttachEntity(0, this.tracker, this.tracker.vehicle));
++                        }
+ 
+-                    if (this.tracker instanceof EntityInsentient && ((EntityInsentient) this.tracker).getLeashHolder() != null) {
+-                        entityplayer.playerConnection.sendPacket(new PacketPlayOutAttachEntity(1, this.tracker, ((EntityInsentient) this.tracker).getLeashHolder()));
+-                    }
++                        if (this.tracker instanceof EntityInsentient && ((EntityInsentient) this.tracker).getLeashHolder() != null) {
++                            entityplayer.playerConnection.sendPacket(new PacketPlayOutAttachEntity(1, this.tracker, ((EntityInsentient) this.tracker).getLeashHolder()));
++                        }
+ 
+-                    if (this.tracker instanceof EntityLiving) {
+-                        for (int i = 0; i < 5; ++i) {
+-                            ItemStack itemstack = ((EntityLiving) this.tracker).getEquipment(i);
++                        if (this.tracker instanceof EntityLiving) {
++                            for (int i = 0; i < 5; ++i) {
++                                ItemStack itemstack = ((EntityLiving) this.tracker).getEquipment(i);
+ 
+-                            if (itemstack != null) {
+-                                entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityEquipment(this.tracker.getId(), i, itemstack));
++                                if (itemstack != null) {
++                                    entityplayer.playerConnection.sendPacket(PacketPlayOutEntityEquipment.forTracking(this.tracker.getId(), i, itemstack));
++                                }
+                             }
+                         }
+-                    }
+ 
+-                    if (this.tracker instanceof EntityHuman) {
+-                        EntityHuman entityhuman = (EntityHuman) this.tracker;
++                        if (this.tracker instanceof EntityHuman) {
++                            EntityHuman entityhuman = (EntityHuman) this.tracker;
+ 
+-                        if (entityhuman.isSleeping()) {
+-                            entityplayer.playerConnection.sendPacket(new PacketPlayOutBed(entityhuman, new BlockPosition(this.tracker)));
++                            if (entityhuman.isSleeping()) {
++                                entityplayer.playerConnection.sendPacket(new PacketPlayOutBed(entityhuman, new BlockPosition(this.tracker)));
++                            }
+                         }
+-                    }
+ 
+-                    // CraftBukkit start - Fix for nonsensical head yaw
+-                    this.i = MathHelper.d(this.tracker.getHeadRotation() * 256.0F / 360.0F);
+-                    entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityHeadRotation(this.tracker, (byte) this.i)); // PandaSpigot - Don't broadcast
+-                    // CraftBukkit end
++                        // CraftBukkit start - Fix for nonsensical head yaw
++                        this.i = MathHelper.d(this.tracker.getHeadRotation() * 256.0F / 360.0F);
++                        entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityHeadRotation(this.tracker, (byte) this.i)); // PandaSpigot - Don't broadcast
++                        // CraftBukkit end
+ 
+-                    if (this.tracker instanceof EntityLiving) {
+-                        EntityLiving entityliving = (EntityLiving) this.tracker;
+-                        Iterator iterator = entityliving.getEffects().iterator();
++                        if (this.tracker instanceof EntityLiving) {
++                            EntityLiving entityliving = (EntityLiving) this.tracker;
++                            Iterator iterator = entityliving.getEffects().iterator();
+ 
+-                        while (iterator.hasNext()) {
+-                            MobEffect mobeffect = (MobEffect) iterator.next();
++                            while (iterator.hasNext()) {
++                                MobEffect mobeffect = (MobEffect) iterator.next();
+ 
+-                            entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityEffect(this.tracker.getId(), mobeffect));
++                                entityplayer.playerConnection.sendPacket(new PacketPlayOutEntityEffect(this.tracker.getId(), mobeffect));
++                            }
+                         }
++                    } finally {
++                        if (started) network.enableAutomaticFlush();
+                     }
+                 }
+             } else if (this.trackedPlayers.contains(entityplayer)) {
+diff --git a/src/main/java/net/minecraft/server/ItemStack.java b/src/main/java/net/minecraft/server/ItemStack.java
+index 015ce283495dc57c8a9dc018ad36a04ebfd637d0..871f6ffff6bc24e378424767423a840d0b9ab849 100644
+--- a/src/main/java/net/minecraft/server/ItemStack.java
++++ b/src/main/java/net/minecraft/server/ItemStack.java
+@@ -457,6 +457,28 @@ public final class ItemStack {
+         return itemstack;
+     }
+ 
++    ItemStack copyForEquipmentPacket() {
++        if (this.getClass() != ItemStack.class) return this.cloneItemStack();
++        ItemStack snapshot = new ItemStack(this.item, this.count, this.damage);
++        if (this.tag != null) {
++            snapshot.tag = this.tag.getClass() == NBTTagCompound.class
++                    ? this.tag.copyForEquipment() : (NBTTagCompound) this.tag.clone();
++        }
++        return snapshot;
++    }
++
++    ItemStack copyForTrackedEquipment(String privateTag) {
++        if (privateTag.isEmpty() || this.tag == null || !this.tag.hasKey(privateTag)) return this.copyForEquipmentPacket();
++        if (this.getClass() != ItemStack.class || this.tag.getClass() != NBTTagCompound.class) {
++            ItemStack snapshot = this.cloneItemStack();
++            snapshot.getTag().remove(privateTag);
++            return snapshot;
++        }
++        ItemStack snapshot = new ItemStack(this.item, this.count, this.damage);
++        snapshot.tag = this.tag.copyWithout(privateTag);
++        return snapshot;
++    }
++
+     public static boolean equals(ItemStack itemstack, ItemStack itemstack1) {
+         return itemstack == null && itemstack1 == null ? true : (itemstack != null && itemstack1 != null ? (itemstack.tag == null && itemstack1.tag != null ? false : itemstack.tag == null || itemstack.tag.equals(itemstack1.tag)) : false);
+     }
+diff --git a/src/main/java/net/minecraft/server/MinecraftServer.java b/src/main/java/net/minecraft/server/MinecraftServer.java
+index 4981e74e7f416cb5461e7b9f460e719711b8e341..e79ed35faaabaa3730a1a1646cc147355e82bc7a 100644
+--- a/src/main/java/net/minecraft/server/MinecraftServer.java
++++ b/src/main/java/net/minecraft/server/MinecraftServer.java
+@@ -910,6 +910,8 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+     protected void finishTick(long start) {
+         // PandaSpigot start - Report the contiguous work interval before idle parking.
+         // Spark infers the sample window from the event time minus this duration.
++        PlayerList players = this.getPlayerList();
++        if (players != null) players.flushGameModeUpdates();
+         long workEnd = getNanoTime();
+         this.mayHaveDelayedTasks = true;
+         this.delayedTasksMaxNextTickTime = Math.max(workEnd + NANOSECONDS_PER_TICK, this.ab);
+@@ -918,6 +920,7 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+         // PandaSpigot end
+ 
+         this.waitUntilNextTick();
++        if (players != null) players.flushGameModeUpdates();
+         org.spigotmc.WatchdogThread.tick(); // Spigot
+         // PandaSpigot start - Retain queued work in full-tick accounting without idle time.
+         long tickEnd = getNanoTime();
+diff --git a/src/main/java/net/minecraft/server/NBTTagCompound.java b/src/main/java/net/minecraft/server/NBTTagCompound.java
+index 592dad621d010eceff7dc83c4683f1f68b6c9339..0a862cc4902884050f505276e9ab4d8bfdca7321 100644
+--- a/src/main/java/net/minecraft/server/NBTTagCompound.java
++++ b/src/main/java/net/minecraft/server/NBTTagCompound.java
+@@ -21,14 +21,30 @@ public class NBTTagCompound extends NBTBase {
+     private NBTTagCompound(int size) {
+         this.map = Maps.newHashMapWithExpectedSize(size);
+     }
++
++    private NBTTagCompound(Map<String, NBTBase> entries) {
++        this.map = entries;
++    }
++
++    NBTTagCompound copyForEquipment() {
++        return new NBTTagCompound(new EquipmentTagMap(this.map));
++    }
++
++    NBTTagCompound copyWithout(String excludedKey) {
++        return new NBTTagCompound(new EquipmentTagMap(this.map, excludedKey));
++    }
+     // PandaSpigot end
+ 
+     @Override
+     void write(DataOutput dataoutput) throws IOException {
+-        for (String s : this.map.keySet()) {
+-            NBTBase nbtbase = (NBTBase) this.map.get(s);
++        if (this.map instanceof EquipmentTagMap) {
++            ((EquipmentTagMap) this.map).write(dataoutput);
++        } else {
++            for (String s : this.map.keySet()) {
++                NBTBase nbtbase = (NBTBase) this.map.get(s);
+ 
+-            a(s, nbtbase, dataoutput);
++                a(s, nbtbase, dataoutput);
++            }
+         }
+ 
+         dataoutput.writeByte(0);
+@@ -330,7 +346,7 @@ public class NBTTagCompound extends NBTBase {
+         return super.hashCode() ^ this.map.hashCode();
+     }
+ 
+-    private static void a(String s, NBTBase nbtbase, DataOutput dataoutput) throws IOException {
++    static void a(String s, NBTBase nbtbase, DataOutput dataoutput) throws IOException {
+         dataoutput.writeByte(nbtbase.getTypeId());
+         if (nbtbase.getTypeId() != 0) {
+             dataoutput.writeUTF(s);
+diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
+index f8ae2cc0f73973706906a75134c025bb4fb36baa..721d3f056cee80b6ceefa218d6df1670fb04a5d0 100644
+--- a/src/main/java/net/minecraft/server/NetworkManager.java
++++ b/src/main/java/net/minecraft/server/NetworkManager.java
+@@ -103,6 +103,14 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+         }
+     }
+ 
++    boolean beginChunkFlushBatch() {
++        synchronized (this.flushLock) {
++            if (this.flushBatchOwner != null) return false;
++            this.disableAutomaticFlush();
++            return true;
++        }
++    }
++
+     public void enableAutomaticFlush() {
+         synchronized (this.flushLock) {
+             this.flushBatchOwner = null;
+@@ -297,6 +305,18 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+         // PandaSpigot end
+     }
+ 
++    void pauseProtocolReads() {
++        this.channel.config().setAutoRead(false);
++        EventLoop transport = this.channel.pipeline().channel().eventLoop();
++        if (!transport.inEventLoop()) {
++            // Netty queues OP_READ removal off-loop. An earlier protocol write can resume
++            // auto-read before that removal runs, leaving the flag enabled but reads disarmed.
++            transport.execute(() -> {
++                if (this.channel.config().isAutoRead()) this.channel.read();
++            });
++        }
++    }
++
+     private void dispatchPacket(final Packet packet, final GenericFutureListener<? extends Future<? super Void>>[] agenericfuturelistener) { this.a(packet, agenericfuturelistener); } // PandaSpigot - OBFHELPER
+     private void a(final Packet packet, final GenericFutureListener<? extends Future<? super Void>>[] agenericfuturelistener) {
+         // PandaSpigot start - Add flush parameter
+@@ -313,7 +333,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+ 
+         if (enumprotocol1 != enumprotocol) {
+             NetworkManager.g.debug("Disabled auto read");
+-            this.channel.config().setAutoRead(false);
++            this.pauseProtocolReads();
+         }
+ 
+         EventLoop eventLoop = this.channel.eventLoop();
+diff --git a/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java b/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java
+index 0fe8920b4cd8d28144bbbcfddee678bca6bff36c..4ed99c959bd95dcc758d0f9be3567f388aba10c7 100644
+--- a/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java
++++ b/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java
+@@ -13,10 +13,18 @@ public class PacketPlayOutEntityEquipment implements Packet<PacketListenerPlayOu
+     public PacketPlayOutEntityEquipment(int i, int j, ItemStack itemstack) {
+         this.a = i;
+         this.b = j;
+-        this.c = itemstack == null ? null : itemstack.cloneItemStack();
++        this.c = itemstack == null ? null : itemstack.copyForEquipmentPacket();
+     }
+ 
+     // PandaSpigot start
++    static PacketPlayOutEntityEquipment forTracking(int entityId, int slot, ItemStack item) {
++        PacketPlayOutEntityEquipment packet = new PacketPlayOutEntityEquipment();
++        packet.a = entityId;
++        packet.b = slot;
++        if (item != null) packet.c = item.copyForTrackedEquipment(com.hpfxd.pandaspigot.config.PandaSpigotConfig.get().trackingEquipmentPrivateTag);
++        return packet;
++    }
++
+     public PacketPlayOutEntityEquipment copy() {
+         return new PacketPlayOutEntityEquipment(this.a, this.b, this.c);
+     }
+diff --git a/src/main/java/net/minecraft/server/PacketPlayOutEntityMetadata.java b/src/main/java/net/minecraft/server/PacketPlayOutEntityMetadata.java
+index c3cfbb29c76b4ffe20c02449b4c977e3e1917096..2a205f7e9731622f236ace26e55b62f92070c5cf 100644
+--- a/src/main/java/net/minecraft/server/PacketPlayOutEntityMetadata.java
++++ b/src/main/java/net/minecraft/server/PacketPlayOutEntityMetadata.java
+@@ -20,6 +20,16 @@ public class PacketPlayOutEntityMetadata implements Packet<PacketListenerPlayOut
+ 
+     }
+ 
++    static PacketPlayOutEntityMetadata forTracking(Entity entity, boolean full) {
++        DataWatcher watcher = entity.getDataWatcher();
++        if (!(entity instanceof EntityItem)) return new PacketPlayOutEntityMetadata(entity.getId(), watcher, full);
++        String privateTag = com.hpfxd.pandaspigot.config.PandaSpigotConfig.get().trackingEquipmentPrivateTag;
++        PacketPlayOutEntityMetadata packet = new PacketPlayOutEntityMetadata();
++        packet.a = entity.getId();
++        packet.b = full ? watcher.c(privateTag) : watcher.b(privateTag);
++        return packet;
++    }
++
+     @Override
+     public void a(PacketDataSerializer packetdataserializer) throws IOException {
+         this.a = packetdataserializer.e();
+diff --git a/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java b/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
+index b21858497eb94457abc69e53263ee66032f3bfed..2db717402ef7a4638bad6fb6a61bd2cbcf372512 100644
+--- a/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
++++ b/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
+@@ -21,6 +21,12 @@ public class PacketPlayOutMapChunk implements Packet<PacketListenerPlayOut> {
+         this.a = chunk.locX;
+         this.b = chunk.locZ;
+         this.d = flag;
++        if (flag && i == 0) {
++            // A ground-up packet without sections removes the chunk on a 1.8 client.
++            this.c = new ChunkMap();
++            this.c.a = new byte[0];
++            return;
++        }
+         this.c = chunk.getChunkMap(flag, i); // PaperSpigot
+         chunk.world.spigotConfig.antiXrayInstance.obfuscateSync(chunk.locX, chunk.locZ, c.b, c.a, chunk.world);
+     }
+diff --git a/src/main/java/net/minecraft/server/PacketPlayOutPlayerInfo.java b/src/main/java/net/minecraft/server/PacketPlayOutPlayerInfo.java
+index 2e961af6ffb59b240feeae0bbafac61d7c88a52b..3977980ea8e77aaac1b082a15b62cc03a02f0f82 100644
+--- a/src/main/java/net/minecraft/server/PacketPlayOutPlayerInfo.java
++++ b/src/main/java/net/minecraft/server/PacketPlayOutPlayerInfo.java
+@@ -6,6 +6,7 @@ import com.mojang.authlib.GameProfile;
+ import com.mojang.authlib.properties.Property;
+ import java.io.IOException;
+ import java.util.List;
++import java.util.function.Predicate;
+ 
+ public class PacketPlayOutPlayerInfo implements Packet<PacketListenerPlayOut> {
+ 
+@@ -32,6 +33,16 @@ public class PacketPlayOutPlayerInfo implements Packet<PacketListenerPlayOut> {
+ 
+     }
+ 
++    /** Returns a recipient-specific entry list, or null when no entry is visible. */
++    PacketPlayOutPlayerInfo filtered(Predicate<GameProfile> visible) {
++        PacketPlayOutPlayerInfo packet = new PacketPlayOutPlayerInfo();
++        packet.a = this.a;
++        for (PlayerInfoData entry : this.b) {
++            if (visible.test(entry.a())) packet.b.add(entry);
++        }
++        return packet.b.isEmpty() ? null : packet;
++    }
++
+     @Override
+     public void a(PacketDataSerializer packetdataserializer) throws IOException {
+         this.a = (PacketPlayOutPlayerInfo.EnumPlayerInfoAction) packetdataserializer.a(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.class);
+diff --git a/src/main/java/net/minecraft/server/PlayerChunkMap.java b/src/main/java/net/minecraft/server/PlayerChunkMap.java
+index 51323a868cb85858e702bcd3d9a6566dbefe6fce..ed5513962f6aaea68a26175c0863d39aa66ccd47 100644
+--- a/src/main/java/net/minecraft/server/PlayerChunkMap.java
++++ b/src/main/java/net/minecraft/server/PlayerChunkMap.java
+@@ -6,8 +6,11 @@ import com.google.common.collect.AbstractIterator;
+ // PandaSpigot end
+ import com.google.common.collect.Lists;
+ import java.util.ArrayList;
++import java.util.Collection;
+ import java.util.Iterator;
++import java.util.LinkedHashSet;
+ import java.util.List;
++import java.util.Arrays;
+ import java.util.BitSet; // PandaSpigot
+ import org.apache.logging.log4j.LogManager;
+ import org.apache.logging.log4j.Logger;
+@@ -15,7 +18,6 @@ import org.apache.logging.log4j.Logger;
+ // CraftBukkit start
+ import java.util.Collections;
+ import java.util.Queue;
+-import java.util.LinkedList;
+ import org.bukkit.craftbukkit.chunkio.ChunkIOExecutor;
+ // CraftBukkit end
+ 
+@@ -31,6 +33,7 @@ public class PlayerChunkMap {
+     private int g;
+     private long h;
+     private final int[][] i = new int[][] { { 1, 0}, { 0, 1}, { -1, 0}, { 0, -1}};
++    private final ChunkCoordIntPair[][] viewOffsets = new ChunkCoordIntPair[33][];
+     private boolean wasNotEmpty; // CraftBukkit - add field
+ 
+     public PlayerChunkMap(WorldServer worldserver, int viewDistance /* Spigot */) {
+@@ -121,13 +124,13 @@ public class PlayerChunkMap {
+     }
+ 
+     public boolean a(int i, int j) {
+-        long k = (long) i + 2147483647L | (long) j + 2147483647L << 32;
++        long k = chunkKey(i, j);
+ 
+         return this.d.getEntry(k) != null;
+     }
+ 
+     private PlayerChunkMap.PlayerChunk a(int i, int j, boolean flag) {
+-        long k = (long) i + 2147483647L | (long) j + 2147483647L << 32;
++        long k = chunkKey(i, j);
+         PlayerChunkMap.PlayerChunk playerchunkmap_playerchunk = (PlayerChunkMap.PlayerChunk) this.d.getEntry(k);
+ 
+         if (playerchunkmap_playerchunk == null && flag) {
+@@ -167,28 +170,35 @@ public class PlayerChunkMap {
+         entityplayer.d = entityplayer.locX;
+         entityplayer.e = entityplayer.locZ;
+ 
+-        // CraftBukkit start - Load nearby chunks first
+-        List<ChunkCoordIntPair> chunkList = new LinkedList<ChunkCoordIntPair>();
+-
+-        // PaperSpigot start - Player view distance API
+-        for (int k = i - entityplayer.viewDistance; k <= i + entityplayer.viewDistance; ++k) {
+-            for (int l = j - entityplayer.viewDistance; l <= j + entityplayer.viewDistance; ++l) {
+-        // PaperSpigot end
+-                chunkList.add(new ChunkCoordIntPair(k, l));
+-            }
+-        }
+-        
+-        Collections.sort(chunkList, new ChunkCoordComparator(entityplayer));
+-        for (ChunkCoordIntPair pair : chunkList) {
+-            this.a(pair.x, pair.z, true).a(entityplayer);
++        for (ChunkCoordIntPair offset : this.nearestViewOffsets(entityplayer.viewDistance)) {
++            this.a(i + offset.x, j + offset.z, true).a(entityplayer);
+         }
+-        // CraftBukkit end
+ 
+         this.managedPlayers.add(entityplayer);
+         this.b(entityplayer);
+         this.world.getMinecraftServer().paceOuterPlayerChunks(entityplayer); // PandaSpigot
+     }
+ 
++    private ChunkCoordIntPair[] nearestViewOffsets(int radius) {
++        ChunkCoordIntPair[] offsets = this.viewOffsets[radius];
++        if (offsets == null) {
++            int diameter = radius * 2 + 1;
++            offsets = new ChunkCoordIntPair[diameter * diameter];
++            int index = 0;
++            for (int x = -radius; x <= radius; x++) {
++                for (int z = -radius; z <= radius; z++) offsets[index++] = new ChunkCoordIntPair(x, z);
++            }
++            Arrays.sort(offsets, new ChunkCoordComparator(0, 0));
++            this.viewOffsets[radius] = offsets;
++        }
++        return offsets;
++    }
++
++    // LongHashMap folds the two halves with XOR. Mix x first so nearby diagonal chunks do not share one bucket.
++    static long chunkKey(int x, int z) {
++        return ChunkCoordIntPair.a(x * 0x9e3779b9, z);
++    }
++
+     public void b(EntityPlayer entityplayer) {
+         int i = 0;
+         int j = entityplayer.viewDistance; // PaperSpigot - Player view distance API
+@@ -208,11 +218,10 @@ public class PlayerChunkMap {
+         // PandaSpigot end
+         int i1 = 0;
+         int j1 = 0;
+-        ChunkCoordIntPair chunkcoordintpair = this.a(k, l, true).location;
+ 
+         entityplayer.chunkCoordIntPairQueue.clear();
+         if (queued.get(j * diameter + j)) { // PandaSpigot
+-            entityplayer.chunkCoordIntPairQueue.add(chunkcoordintpair);
++            entityplayer.chunkCoordIntPairQueue.add(this.a(k, l, true).location);
+         }
+ 
+         int k1;
+@@ -224,9 +233,8 @@ public class PlayerChunkMap {
+                 for (int i2 = 0; i2 < k1; ++i2) {
+                     i1 += aint[0];
+                     j1 += aint[1];
+-                    chunkcoordintpair = this.a(k + i1, l + j1, true).location;
+                     if (queued.get((i1 + j) * diameter + j1 + j)) { // PandaSpigot
+-                        entityplayer.chunkCoordIntPairQueue.add(chunkcoordintpair);
++                        entityplayer.chunkCoordIntPairQueue.add(this.a(k + i1, l + j1, true).location);
+                     }
+                 }
+             }
+@@ -237,9 +245,8 @@ public class PlayerChunkMap {
+         for (k1 = 0; k1 < j * 2; ++k1) {
+             i1 += this.i[i][0];
+             j1 += this.i[i][1];
+-            chunkcoordintpair = this.a(k + i1, l + j1, true).location;
+             if (queued.get((i1 + j) * diameter + j1 + j)) { // PandaSpigot
+-                entityplayer.chunkCoordIntPairQueue.add(chunkcoordintpair);
++                entityplayer.chunkCoordIntPairQueue.add(this.a(k + i1, l + j1, true).location);
+             }
+         }
+ 
+@@ -284,39 +291,41 @@ public class PlayerChunkMap {
+             int i1 = entityplayer.viewDistance; // PaperSpigot - Player view distance API
+             int j1 = i - k;
+             int k1 = j - l;
+-            List<ChunkCoordIntPair> chunksToLoad = new LinkedList<ChunkCoordIntPair>(); // CraftBukkit
+ 
+             if (j1 != 0 || k1 != 0) {
+-                for (int l1 = i - i1; l1 <= i + i1; ++l1) {
+-                    for (int i2 = j - i1; i2 <= j + i1; ++i2) {
+-                        if (!this.a(l1, i2, k, l, i1)) {
+-                            chunksToLoad.add(new ChunkCoordIntPair(l1, i2)); // CraftBukkit
+-                        }
+-
+-                        if (!this.a(l1 - j1, i2 - k1, i, j, i1)) {
+-                            PlayerChunkMap.PlayerChunk playerchunkmap_playerchunk = this.a(l1 - j1, i2 - k1, false);
+-
+-                            if (playerchunkmap_playerchunk != null) {
+-                                playerchunkmap_playerchunk.b(entityplayer);
++                NetworkManager network = entityplayer.playerConnection.networkManager;
++                boolean started = network.beginChunkFlushBatch();
++                try {
++                    for (int l1 = i - i1; l1 <= i + i1; ++l1) {
++                        for (int i2 = j - i1; i2 <= j + i1; ++i2) {
++                            if (!this.a(l1 - j1, i2 - k1, i, j, i1)) {
++                                PlayerChunkMap.PlayerChunk playerchunkmap_playerchunk = this.a(l1 - j1, i2 - k1, false);
++
++                                if (playerchunkmap_playerchunk != null) {
++                                    playerchunkmap_playerchunk.b(entityplayer);
++                                }
+                             }
+                         }
+                     }
+-                }
+ 
+-                this.b(entityplayer);
+-                entityplayer.d = entityplayer.locX;
+-                entityplayer.e = entityplayer.locZ;
++                    this.b(entityplayer);
++                    entityplayer.d = entityplayer.locX;
++                    entityplayer.e = entityplayer.locZ;
+ 
+-                // CraftBukkit start - send nearest chunks first
+-                Collections.sort(chunksToLoad, new ChunkCoordComparator(entityplayer));
+-                for (ChunkCoordIntPair pair : chunksToLoad) {
+-                    this.a(pair.x, pair.z, true).a(entityplayer);
+-                }
++                    // CraftBukkit start - send nearest chunks first
++                    for (ChunkCoordIntPair offset : this.nearestViewOffsets(i1)) {
++                        int x = i + offset.x;
++                        int z = j + offset.z;
++                        if (!this.a(x, z, k, l, i1)) this.a(x, z, true).a(entityplayer);
++                    }
+ 
+-                if (j1 > 1 || j1 < -1 || k1 > 1 || k1 < -1) {
+-                    Collections.sort(entityplayer.chunkCoordIntPairQueue, new ChunkCoordComparator(entityplayer));
++                    if (j1 > 1 || j1 < -1 || k1 > 1 || k1 < -1) {
++                        Collections.sort(entityplayer.chunkCoordIntPairQueue, new ChunkCoordComparator(entityplayer));
++                    }
++                    // CraftBukkit end
++                } finally {
++                    if (started) network.enableAutomaticFlush();
+                 }
+-                // CraftBukkit end
+             }
+         }
+     }
+@@ -424,7 +433,7 @@ public class PlayerChunkMap {
+ 
+     class PlayerChunk {
+ 
+-        private final List<EntityPlayer> b = Lists.newArrayList();
++        private final Collection<EntityPlayer> b = new LinkedHashSet<>();
+         private final ChunkCoordIntPair location;
+         private short[] dirtyBlocks = new short[64];
+         private int dirtyCount;
+@@ -479,7 +488,7 @@ public class PlayerChunkMap {
+                     if (this.b.isEmpty()) {
+                         ChunkIOExecutor.dropQueuedChunkLoad(PlayerChunkMap.this.a(), this.location.x, this.location.z, this.loadedRunnable);
+                         this.loadedRunnable = null; // PandaSpigot
+-                        long i = (long) this.location.x + 2147483647L | (long) this.location.z + 2147483647L << 32;
++                        long i = chunkKey(this.location.x, this.location.z);
+                         PlayerChunkMap.this.d.remove(i);
+                         PlayerChunkMap.this.f.remove(this);
+                         // PandaSpigot start - A synchronous caller may already have loaded the pending chunk
+@@ -495,18 +504,18 @@ public class PlayerChunkMap {
+                 // CraftBukkit end
+                 Chunk chunk = PlayerChunkMap.this.world.getChunkAt(this.location.x, this.location.z);
+ 
+-                if (chunk.isReady()) {
++                if (chunk.isReady() && !entityplayer.chunkCoordIntPairQueue.contains(this.location)) {
+                     entityplayer.playerConnection.sendPacket(new PacketPlayOutMapChunk(chunk, true, 0));
+                 }
+ 
+                 this.b.remove(entityplayer);
+                 entityplayer.chunkCoordIntPairQueue.remove(this.location);
+                 org.bukkit.Chunk bukkitChunk = chunk.bukkitChunk;
+-                if (bukkitChunk != null) {
++                if (bukkitChunk != null && io.papermc.paper.event.packet.PlayerChunkUnloadEvent.getHandlerList().getRegisteredListeners().length != 0) {
+                     new io.papermc.paper.event.packet.PlayerChunkUnloadEvent(bukkitChunk, entityplayer.getBukkitEntity()).callEvent(); // PandaSpigot
+                 }
+                 if (this.b.isEmpty()) {
+-                    long i = (long) this.location.x + 2147483647L | (long) this.location.z + 2147483647L << 32;
++                    long i = chunkKey(this.location.x, this.location.z);
+ 
+                     this.a(chunk);
+                     PlayerChunkMap.this.d.remove(i);
+@@ -554,10 +563,8 @@ public class PlayerChunkMap {
+         }
+ 
+         public void a(Packet packet) {
+-            for (int i = 0; i < this.b.size(); ++i) {
+-                EntityPlayer entityplayer = (EntityPlayer) this.b.get(i);
+-
+-                if (!entityplayer.chunkCoordIntPairQueue.contains(this.location)) {
++            for (EntityPlayer entityplayer : this.b.toArray(new EntityPlayer[0])) {
++                if (this.b.contains(entityplayer) && !entityplayer.chunkCoordIntPairQueue.contains(this.location)) {
+                     entityplayer.playerConnection.sendPacket(packet);
+                 }
+             }
+@@ -656,12 +663,16 @@ public class PlayerChunkMap {
+ 
+     // CraftBukkit start - Sorter to load nearby chunks first
+     private static class ChunkCoordComparator implements java.util.Comparator<ChunkCoordIntPair> {
+-        private int x;
+-        private int z;
++        private final int x;
++        private final int z;
+ 
+         public ChunkCoordComparator (EntityPlayer entityplayer) {
+-            x = (int) entityplayer.locX >> 4;
+-            z = (int) entityplayer.locZ >> 4;
++            this((int) entityplayer.locX >> 4, (int) entityplayer.locZ >> 4);
++        }
++
++        private ChunkCoordComparator(int x, int z) {
++            this.x = x;
++            this.z = z;
+         }
+ 
+         public int compare(ChunkCoordIntPair a, ChunkCoordIntPair b) {
+diff --git a/src/main/java/net/minecraft/server/PlayerInteractManager.java b/src/main/java/net/minecraft/server/PlayerInteractManager.java
+index df544438f720823bbc7c4b019aca1b8c59bd8a0f..caceb246d1652cca590fdefaec53096cb7e1f9d3 100644
+--- a/src/main/java/net/minecraft/server/PlayerInteractManager.java
++++ b/src/main/java/net/minecraft/server/PlayerInteractManager.java
+@@ -31,10 +31,20 @@ public class PlayerInteractManager {
+     }
+ 
+     public void setGameMode(WorldSettings.EnumGamemode worldsettings_enumgamemode) {
++        WorldSettings.EnumGamemode previous = this.gamemode;
+         this.gamemode = worldsettings_enumgamemode;
+         worldsettings_enumgamemode.a(this.player.abilities);
+-        this.player.updateAbilities();
+-        this.player.server.getPlayerList().sendAll(new PacketPlayOutPlayerInfo(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE, new EntityPlayer[] { this.player}), this.player); // CraftBukkit
++        boolean ordinaryTransition =
++                (previous == WorldSettings.EnumGamemode.SURVIVAL && this.gamemode == WorldSettings.EnumGamemode.ADVENTURE)
++                || (previous == WorldSettings.EnumGamemode.ADVENTURE && this.gamemode == WorldSettings.EnumGamemode.SURVIVAL);
++        if (ordinaryTransition) {
++            this.player.updateSurvivalAdventureAbilities();
++        } else {
++            this.player.updateAbilities();
++        }
++        com.hpfxd.pandaspigot.config.PandaSpigotConfig config = com.hpfxd.pandaspigot.config.PandaSpigotConfig.get();
++        this.player.server.getPlayerList().sendGameModeUpdate(this.player,
++                ordinaryTransition && config != null && config.batchGameModeUpdates);
+     }
+ 
+     public WorldSettings.EnumGamemode getGameMode() {
+diff --git a/src/main/java/net/minecraft/server/PlayerList.java b/src/main/java/net/minecraft/server/PlayerList.java
+index fd849bdf773b649002087487f3eb250a8026b9cc..f13a26d6807fd29364a4de14b5592dbd15b580b0 100644
+--- a/src/main/java/net/minecraft/server/PlayerList.java
++++ b/src/main/java/net/minecraft/server/PlayerList.java
+@@ -50,6 +50,7 @@ public abstract class PlayerList {
+     private final MinecraftServer server;
+     public final List<EntityPlayer> players = new java.util.concurrent.CopyOnWriteArrayList(); // CraftBukkit - ArrayList -> CopyOnWriteArrayList: Iterator safety
+     private final Map<UUID, EntityPlayer> j = Maps.newHashMap();
++    private final Map<UUID, EntityPlayer> pendingGameModeUpdates = Maps.newLinkedHashMap();
+     private final GameProfileBanList k;
+     private final IpBanList l;
+     private final OpList operators;
+@@ -882,6 +883,38 @@ public abstract class PlayerList {
+ 
+     }
+ 
++    void sendGameModeUpdate(EntityPlayer source, boolean batchObservers) {
++        PacketPlayOutPlayerInfo packet = new PacketPlayOutPlayerInfo(
++                PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE, source);
++        if (!batchObservers || source.playerConnection == null || this.a(source.getUniqueID()) != source) {
++            this.pendingGameModeUpdates.remove(source.getUniqueID());
++            this.sendAll(packet, source);
++            return;
++        }
++        source.playerConnection.sendPacket(packet);
++        this.pendingGameModeUpdates.put(source.getUniqueID(), source);
++    }
++
++    void flushGameModeUpdates() {
++        if (this.pendingGameModeUpdates.isEmpty()) return;
++        Map<UUID, EntityPlayer> sources = Maps.newLinkedHashMap(this.pendingGameModeUpdates);
++        this.pendingGameModeUpdates.clear();
++        sources.values().removeIf(source -> this.a(source.getUniqueID()) != source || source.playerConnection == null);
++        if (sources.isEmpty()) return;
++        Map<UUID, EntityPlayer> profiles = Maps.newHashMap();
++        for (EntityPlayer source : sources.values()) profiles.put(source.getProfile().getId(), source);
++        PacketPlayOutPlayerInfo update = new PacketPlayOutPlayerInfo(
++                PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE, sources.values());
++        for (EntityPlayer viewer : new java.util.ArrayList<>(this.players)) {
++            if (viewer.playerConnection == null || this.a(viewer.getUniqueID()) != viewer) continue;
++            PacketPlayOutPlayerInfo visible = update.filtered(profile -> {
++                EntityPlayer source = profiles.get(profile.getId());
++                return source != viewer && viewer.getBukkitEntity().canSee(source.getBukkitEntity());
++            });
++            if (visible != null) viewer.playerConnection.sendPacket(visible);
++        }
++    }
++
+     public void sendAll(Packet packet) {
+         for (int i = 0; i < this.players.size(); ++i) {
+             ((EntityPlayer) this.players.get(i)).playerConnection.sendPacket(packet);
+diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+index 1ad56396fbb323839d6950040b047c72e79d73ed..14a2389006b72ed5a922323c5c410021d78e5822 100644
+--- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
++++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+@@ -7,6 +7,11 @@ import io.netty.channel.WriteBufferWaterMark;
+ import io.netty.channel.Channel;
+ import io.netty.channel.embedded.EmbeddedChannel;
+ 
++import java.io.ByteArrayInputStream;
++import java.io.ByteArrayOutputStream;
++import java.io.DataInputStream;
++import java.io.DataOutputStream;
++import java.io.IOException;
+ import java.lang.reflect.Field;
+ import java.lang.reflect.Proxy;
+ import java.util.ArrayList;
+@@ -31,6 +36,129 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+     @Rule
+     public TemporaryFolder temporary = new TemporaryFolder();
+ 
++    @Test
++    public void trackedEquipmentOmitsOnlyTheConfiguredRootWhileContainerAndPluginPacketsKeepIt() throws IOException {
++        ItemStack source = new ItemStack(Items.DIAMOND_SWORD, 1, 17);
++        NBTTagCompound tag = new NBTTagCompound();
++        NBTTagCompound box = new NBTTagCompound();
++        box.setByteArray("contents", new byte[]{1, 3, 5});
++        NBTTagCompound display = new NBTTagCompound();
++        display.setString("Name", "trial");
++        NBTTagList lore = new NBTTagList();
++        lore.add(new NBTTagString("Visible equipment description"));
++        display.set("Lore", lore);
++        tag.set("mythicthepit", box);
++        tag.set("display", display);
++        source.setTag(tag);
++        ItemStack projected = source.copyForTrackedEquipment("mythicthepit");
++        assertEquals(17, projected.getData());
++        assertFalse(projected.getTag().hasKey("mythicthepit"));
++        NBTTagCompound transmitted = this.roundTripTag(projected.getTag());
++        assertFalse(transmitted.hasKey("mythicthepit"));
++        assertEquals(display, transmitted.getCompound("display"));
++        assertEquals(display, projected.getTag().getCompound("display"));
++        projected.getTag().getCompound("display").setString("Name", "viewer");
++        assertEquals("trial", display.getString("Name"));
++        transmitted = this.roundTripTag(projected.getTag());
++        assertEquals("viewer", transmitted.getCompound("display").getString("Name"));
++        assertEquals(lore, transmitted.getCompound("display").getList("Lore", 8));
++        assertEquals(tag, source.copyForEquipmentPacket().getTag());
++        assertEquals(tag, source.copyForTrackedEquipment("").getTag());
++        assertArrayEquals(new byte[]{1, 3, 5}, source.getTag().getCompound("mythicthepit").getByteArray("contents"));
++    }
++
++    private NBTTagCompound roundTripTag(NBTTagCompound tag) throws IOException {
++        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
++        try (DataOutputStream output = new DataOutputStream(bytes)) {
++            tag.write(output);
++        }
++        NBTTagCompound decoded = new NBTTagCompound();
++        try (DataInputStream input = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
++            decoded.load(input, 0, NBTReadLimiter.a);
++        }
++        return decoded;
++    }
++
++    @Test
++    public void fullAndDirtyDroppedItemMetadataPreservePickupState() {
++        DataWatcher watcher = new DataWatcher(null);
++        ItemStack item = new ItemStack(Items.DIAMOND_SWORD, 1, 13);
++        NBTTagCompound tag = new NBTTagCompound();
++        tag.setString("mythicthepit", "signed state");
++        tag.setString("public", "appearance");
++        item.setTag(tag);
++        watcher.a(10, item);
++        watcher.update(10);
++        for (List<DataWatcher.WatchableObject> values : Arrays.asList(watcher.c("mythicthepit"), watcher.b("mythicthepit"))) {
++            ItemStack projected = (ItemStack) values.get(0).b();
++            assertEquals("appearance", projected.getTag().getString("public"));
++            assertFalse(projected.getTag().hasKey("mythicthepit"));
++            projected.getTag().setString("public", "changed");
++        }
++        assertEquals("signed state", watcher.getItemStack(10).getTag().getString("mythicthepit"));
++        assertEquals("appearance", watcher.getItemStack(10).getTag().getString("public"));
++        assertEquals(tag, ((ItemStack) watcher.c().get(0).b()).getTag());
++    }
++
++    @Test
++    public void equipmentSnapshotKeepsIndependentMutableTagsAndKeyViews() {
++        NBTTagCompound source = new NBTTagCompound();
++        NBTTagCompound box = new NBTTagCompound();
++        box.setByteArray("contents", new byte[]{1, 2, 3});
++        source.set("server", box);
++        source.setString("name", "original");
++        NBTTagCompound first = source.copyForEquipment();
++        NBTTagCompound second = first.copyForEquipment();
++        assertEquals(source, second);
++        box.getByteArray("contents")[0] = 4;
++        first.getCompound("server").getByteArray("contents")[0] = 5;
++        first.c().remove("name");
++        second.setString("name", "observer");
++        assertEquals(1, second.getCompound("server").getByteArray("contents")[0]);
++        assertEquals(4, box.getByteArray("contents")[0]);
++        assertEquals(5, first.getCompound("server").getByteArray("contents")[0]);
++        assertFalse(first.hasKey("name"));
++        assertEquals("original", source.getString("name"));
++        assertEquals("observer", second.getString("name"));
++    }
++
++    @Test
++    public void pendingChunkMembershipFollowsListEditsAndEqualCoordinates() {
++        List<ChunkCoordIntPair> pending = new PendingChunkList();
++        ChunkCoordIntPair left = new ChunkCoordIntPair(-1, 0);
++        ChunkCoordIntPair right = new ChunkCoordIntPair(1, 0);
++        pending.addAll(Arrays.asList(right, left, new ChunkCoordIntPair(1, 0), null));
++        pending.remove(null);
++        pending.sort((a, b) -> Integer.compare(a.x, b.x));
++        assertEquals(Arrays.asList(left, right, right), pending);
++        pending.subList(0, 2).clear();
++        assertFalse(pending.contains(left));
++        assertTrue(pending.contains(right));
++        pending.set(0, left);
++        assertFalse(pending.contains(right));
++        assertTrue(pending.remove(new ChunkCoordIntPair(-1, 0)));
++        assertTrue(pending.isEmpty());
++    }
++
++    @Test
++    public void groundUpUnloadWritesCoordinatesAndEmptyPayload() throws Exception {
++        Chunk chunk = allocate(Chunk.class);
++        set(chunk, "locX", -12);
++        set(chunk, "locZ", 7);
++        PacketDataSerializer bytes = new PacketDataSerializer(Unpooled.buffer());
++        try {
++            new PacketPlayOutMapChunk(chunk, true, 0).b(bytes);
++            assertEquals(-12, bytes.readInt());
++            assertEquals(7, bytes.readInt());
++            assertTrue(bytes.readBoolean());
++            assertEquals(0, bytes.readUnsignedShort());
++            assertArrayEquals(new byte[0], bytes.a());
++            assertFalse(bytes.isReadable());
++        } finally {
++            bytes.release();
++        }
++    }
++
+     @Test
+     public void chunkPayloadPreservesBlockLightAndBiomeBytesAcrossSectionGaps() throws Exception {
+         Chunk chunk = allocate(Chunk.class);
+@@ -76,6 +204,19 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+         }
+     }
+ 
++    @Test
++    public void watchedChunkKeysPreserveCoordinatesAtIntegerLimits() {
++        LongHashMap<String> chunks = new LongHashMap<>();
++        int[] coordinates = {Integer.MIN_VALUE, -30000000, -1, 0, 1, 30000000, Integer.MAX_VALUE};
++        for (int x : coordinates) {
++            for (int z : coordinates) chunks.put(PlayerChunkMap.chunkKey(x, z), x + "," + z);
++        }
++        assertEquals(coordinates.length * coordinates.length, chunks.count());
++        for (int x : coordinates) {
++            for (int z : coordinates) assertEquals(x + "," + z, chunks.getEntry(PlayerChunkMap.chunkKey(x, z)));
++        }
++    }
++
+     @Test
+     public void queueReorderingPreservesSpiralMembershipAcrossViewDistances() throws Exception {
+         for (int distance : new int[]{3, 10, 32}) {
+@@ -94,7 +235,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+                     ChunkCoordIntPair location = new ChunkCoordIntPair(x, z);
+                     PlayerChunkMap.PlayerChunk chunk = allocate(PlayerChunkMap.PlayerChunk.class);
+                     set(chunk, "location", location);
+-                    chunks.put((long) x + 2147483647L | (long) z + 2147483647L << 32, chunk);
++                    chunks.put(PlayerChunkMap.chunkKey(x, z), chunk);
+                     if ((x + z) % 3 != 0) pending.add(location);
+                 }
+             }
+@@ -297,12 +438,12 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+         PlayerChunkMap.PlayerChunk pending = allocate(PlayerChunkMap.PlayerChunk.class);
+         set(pending, "b", new ArrayList<>(Arrays.asList(player)));
+         set(pending, "location", center);
+-        chunks.put((long) center.x + 2147483647L | (long) center.z + 2147483647L << 32, pending);
++        chunks.put(PlayerChunkMap.chunkKey(center.x, center.z), pending);
+         PlayerChunkMap.PlayerChunk loaded = allocate(PlayerChunkMap.PlayerChunk.class);
+         set(loaded, "b", new ArrayList<>(Arrays.asList(player)));
+         set(loaded, "location", adjacent);
+         set(loaded, "loaded", true);
+-        chunks.put((long) adjacent.x + 2147483647L | (long) adjacent.z + 2147483647L << 32, loaded);
++        chunks.put(PlayerChunkMap.chunkKey(adjacent.x, adjacent.z), loaded);
+         player.chunkCoordIntPairQueue.addAll(Arrays.asList(outer, adjacent));
+         assertEquals(Arrays.asList(center, adjacent), map.getPendingNearbyChunks(player));
+ 
+diff --git a/src/main/java/net/minecraft/server/EquipmentTagMap.java b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..12df0e403fbbe9389b4a95818c1c8aa8d8b4d497
+--- /dev/null
++++ b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+@@ -0,0 +1,96 @@
++package net.minecraft.server;
++
++import com.google.common.collect.Maps;
++import java.io.DataOutput;
++import java.io.IOException;
++import java.util.AbstractMap;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/** Detached packet values. Most nested equipment tags never need a mutable hash table. */
++final class EquipmentTagMap extends AbstractMap<String, NBTBase> {
++    private final String[] keys;
++    private final NBTBase[] values;
++    private volatile Map<String, NBTBase> editable;
++
++    EquipmentTagMap(Map<String, NBTBase> source) {
++        this(source, null);
++    }
++
++    EquipmentTagMap(Map<String, NBTBase> source, String excludedKey) {
++        if (source instanceof EquipmentTagMap && ((EquipmentTagMap) source).editable == null) {
++            EquipmentTagMap snapshot = (EquipmentTagMap) source;
++            boolean filtered = excludedKey != null && snapshot.containsKey(excludedKey);
++            this.keys = filtered ? new String[snapshot.keys.length - 1] : snapshot.keys;
++            this.values = new NBTBase[this.keys.length];
++            int destination = 0;
++            for (int i = 0; i < snapshot.keys.length; i++) {
++                if (excludedKey != null && excludedKey.equals(snapshot.keys[i])) continue;
++                if (filtered) this.keys[destination] = snapshot.keys[i];
++                this.values[destination++] = copyTag(snapshot.values[i]);
++            }
++        } else {
++            int size = source.size();
++            if (excludedKey != null && source.containsKey(excludedKey)) size--;
++            this.keys = new String[size];
++            this.values = new NBTBase[size];
++            int i = 0;
++            for (Entry<String, NBTBase> entry : source.entrySet()) {
++                if (excludedKey != null && excludedKey.equals(entry.getKey())) continue;
++                this.keys[i] = entry.getKey();
++                this.values[i++] = copyTag(entry.getValue());
++            }
++        }
++    }
++
++    void write(DataOutput output) throws IOException {
++        Map<String, NBTBase> changed = this.editable;
++        if (changed != null) {
++            for (Entry<String, NBTBase> entry : changed.entrySet()) {
++                NBTTagCompound.a(entry.getKey(), entry.getValue(), output);
++            }
++        } else {
++            for (int i = 0; i < this.keys.length; i++) {
++                NBTTagCompound.a(this.keys[i], this.values[i], output);
++            }
++        }
++    }
++
++    private static NBTBase copyTag(NBTBase value) {
++        return value.getClass() == NBTTagCompound.class ? ((NBTTagCompound) value).copyForEquipment() : value.clone();
++    }
++
++    private Map<String, NBTBase> mutableMap() {
++        Map<String, NBTBase> result = this.editable;
++        if (result != null) return result;
++        synchronized (this) {
++            if (this.editable == null) {
++                result = Maps.newHashMapWithExpectedSize(this.keys.length);
++                for (int i = 0; i < this.keys.length; i++) result.put(this.keys[i], this.values[i]);
++                this.editable = result;
++            }
++            return this.editable;
++        }
++    }
++
++    @Override public int size() { return this.editable != null ? this.editable.size() : this.keys.length; }
++    @Override public Set<Entry<String, NBTBase>> entrySet() { return this.mutableMap().entrySet(); }
++    @Override public NBTBase put(String key, NBTBase value) { return this.mutableMap().put(key, value); }
++    @Override public NBTBase remove(Object key) { return this.mutableMap().remove(key); }
++    @Override public void clear() { this.mutableMap().clear(); }
++
++    @Override public NBTBase get(Object key) {
++        if (this.editable != null || this.keys.length > 16) return this.mutableMap().get(key);
++        for (int i = 0; i < this.keys.length; i++) {
++            if (Objects.equals(this.keys[i], key)) return this.values[i];
++        }
++        return null;
++    }
++
++    @Override public boolean containsKey(Object key) {
++        if (this.editable != null || this.keys.length > 16) return this.mutableMap().containsKey(key);
++        for (String candidate : this.keys) if (Objects.equals(candidate, key)) return true;
++        return false;
++    }
++}
+diff --git a/src/main/java/net/minecraft/server/PendingChunkList.java b/src/main/java/net/minecraft/server/PendingChunkList.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad45725e0a9afc64e9d818915718588eb58fc22b
+--- /dev/null
++++ b/src/main/java/net/minecraft/server/PendingChunkList.java
+@@ -0,0 +1,55 @@
++package net.minecraft.server;
++
++import com.google.common.collect.HashMultiset;
++import com.google.common.collect.Multiset;
++import java.util.AbstractList;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.RandomAccess;
++
++/** The public pending queue remains an ordered List, including support for duplicate entries. */
++final class PendingChunkList extends AbstractList<ChunkCoordIntPair> implements RandomAccess {
++    private final ArrayList<ChunkCoordIntPair> entries = new ArrayList<>();
++    private final Multiset<ChunkCoordIntPair> membership = HashMultiset.create();
++
++    @Override public ChunkCoordIntPair get(int index) { return entries.get(index); }
++    @Override public int size() { return entries.size(); }
++    @Override public boolean contains(Object value) { return membership.contains(value); }
++
++    @Override public void add(int index, ChunkCoordIntPair value) {
++        entries.add(index, value);
++        membership.add(value);
++        modCount++;
++    }
++
++    @Override public ChunkCoordIntPair set(int index, ChunkCoordIntPair value) {
++        ChunkCoordIntPair old = entries.set(index, value);
++        membership.remove(old);
++        membership.add(value);
++        return old;
++    }
++
++    @Override public ChunkCoordIntPair remove(int index) {
++        ChunkCoordIntPair old = entries.remove(index);
++        membership.remove(old);
++        modCount++;
++        return old;
++    }
++
++    @Override public boolean remove(Object value) {
++        if (!membership.contains(value)) return false;
++        remove(entries.indexOf(value));
++        return true;
++    }
++
++    @Override public void clear() {
++        entries.clear();
++        membership.clear();
++        modCount++;
++    }
++
++    @Override public void sort(Comparator<? super ChunkCoordIntPair> comparator) {
++        entries.sort(comparator);
++        modCount++;
++    }
++}
+diff --git a/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..95d7503f07a488ca5183eed5183d1daa884f7ef3
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+@@ -0,0 +1,184 @@
++package net.minecraft.server;
++
++import com.mojang.authlib.GameProfile;
++import io.netty.buffer.ByteBuf;
++import io.netty.buffer.Unpooled;
++import org.bukkit.Bukkit;
++import org.bukkit.Server;
++import org.bukkit.craftbukkit.entity.CraftPlayer;
++import org.bukkit.entity.Player;
++import org.bukkit.plugin.SimplePluginManager;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.BeforeClass;
++import org.junit.Test;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Proxy;
++import java.util.*;
++import static org.junit.Assert.*;
++
++public class PlayerGameModeUpdatesTest extends AbstractTestingBase {
++    @BeforeClass
++    public static void initializePlayerWrappers() throws Exception {
++        Server previous = Bukkit.getServer();
++        SimplePluginManager manager = new SimplePluginManager(null, null);
++        Server proxy = (Server) Proxy.newProxyInstance(Server.class.getClassLoader(), new Class<?>[]{Server.class},
++                (object, method, arguments) -> {
++                    if (method.getName().equals("getPluginManager")) return manager;
++                    return method.invoke(previous, arguments);
++                });
++        set(Bukkit.class, null, "server", proxy);
++        try {
++            Class.forName(CraftPlayer.class.getName(), true, CraftPlayer.class.getClassLoader());
++        } finally {
++            set(Bukkit.class, null, "server", previous);
++        }
++    }
++
++    @Test
++    public void repeatedOrdinaryTransitionsKeepOwnerImmediateAndPublishOnlyTheFinalObserverValue() throws Exception {
++        TestList list = list();
++        TestPlayer source = player("source");
++        TestPlayer viewer = player("viewer");
++        list.players.addAll(Arrays.asList(source, viewer));
++        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
++        list.sendGameModeUpdate(source, true);
++        source.mode(WorldSettings.EnumGamemode.ADVENTURE);
++        list.sendGameModeUpdate(source, true);
++        assertEquals(2, source.connection().packets.size());
++        assertTrue(viewer.connection().packets.isEmpty());
++
++        list.flushGameModeUpdates();
++
++        assertEquals(1, viewer.connection().packets.size());
++        assertEquals(Collections.singletonMap(source.getUniqueID(), WorldSettings.EnumGamemode.ADVENTURE),
++                modes(viewer.connection().packets.get(0)));
++        assertEquals(2, source.connection().packets.size());
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++    }
++
++    @Test
++    public void eachViewerReceivesOnlyVisibleEntries() throws Exception {
++        TestList list = list();
++        TestPlayer first = player("first"), second = player("second"), viewer = player("viewer");
++        list.players.addAll(Arrays.asList(first, second, viewer));
++        viewer.craft.hidden.add(first.getUniqueID());
++        list.sendGameModeUpdate(first, true);
++        list.sendGameModeUpdate(second, true);
++        list.flushGameModeUpdates();
++
++        assertEquals(Collections.singleton(second.getUniqueID()), modes(viewer.connection().packets.get(0)).keySet());
++        assertEquals(Collections.singleton(second.getUniqueID()), modes(first.connection().packets.get(1)).keySet());
++        assertEquals(Collections.singleton(first.getUniqueID()), modes(second.connection().packets.get(1)).keySet());
++    }
++
++    @Test
++    public void immediateModesDiscardAnEarlierDeferredValueAndDisconnectedSourcesAreOmitted() throws Exception {
++        TestList list = list();
++        TestPlayer source = player("source"), viewer = player("viewer");
++        list.players.addAll(Arrays.asList(source, viewer));
++        list.sendGameModeUpdate(source, true);
++        source.mode(WorldSettings.EnumGamemode.SPECTATOR);
++        list.sendGameModeUpdate(source, false);
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++        assertEquals(WorldSettings.EnumGamemode.SPECTATOR, modes(viewer.connection().packets.get(0)).get(source.getUniqueID()));
++
++        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
++        list.sendGameModeUpdate(source, true);
++        list.players.remove(source);
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++    }
++
++    private static Map<UUID, WorldSettings.EnumGamemode> modes(Packet packet) throws Exception {
++        ByteBuf buffer = Unpooled.buffer();
++        try {
++            PacketDataSerializer bytes = new PacketDataSerializer(buffer);
++            ((PacketPlayOutPlayerInfo) packet).b(bytes);
++            assertEquals(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE,
++                    bytes.a(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.class));
++            int count = bytes.e();
++            Map<UUID, WorldSettings.EnumGamemode> result = new LinkedHashMap<>();
++            for (int index = 0; index < count; index++)
++                result.put(bytes.g(), WorldSettings.EnumGamemode.getById(bytes.e()));
++            assertEquals(0, bytes.readableBytes());
++            return result;
++        } finally {
++            buffer.release();
++        }
++    }
++
++    private static TestList list() throws Exception {
++        TestList list = allocate(TestList.class);
++        set(PlayerList.class, list, "players", new ArrayList<EntityPlayer>());
++        set(PlayerList.class, list, "pendingGameModeUpdates", new LinkedHashMap<UUID, EntityPlayer>());
++        return list;
++    }
++
++    private static TestPlayer player(String name) throws Exception {
++        TestPlayer player = allocate(TestPlayer.class);
++        player.profile = new GameProfile(UUID.randomUUID(), name);
++        player.craft = allocate(TestCraftPlayer.class);
++        player.craft.id = player.profile.getId();
++        player.craft.hidden = new HashSet<>();
++        TestConnection connection = allocate(TestConnection.class);
++        connection.packets = new ArrayList<>();
++        player.playerConnection = connection;
++        set(EntityPlayer.class, player, "playerInteractManager", new TestInteraction());
++        return player;
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
++        Field field = owner.getDeclaredField(name);
++        field.setAccessible(true);
++        field.set(target, value);
++    }
++
++    private static class TestList extends PlayerList {
++        private TestList() { super(null); }
++        @Override public EntityPlayer a(UUID id) {
++            for (EntityPlayer player : this.players) if (player.getUniqueID().equals(id)) return player;
++            return null;
++        }
++    }
++
++    private static class TestPlayer extends EntityPlayer {
++        private GameProfile profile;
++        private TestCraftPlayer craft;
++        private TestPlayer() { super(null, null, null, null); }
++        @Override public GameProfile getProfile() { return this.profile; }
++        @Override public UUID getUniqueID() { return this.profile.getId(); }
++        @Override public CraftPlayer getBukkitEntity() { return this.craft; }
++        private TestConnection connection() { return (TestConnection) this.playerConnection; }
++        private void mode(WorldSettings.EnumGamemode mode) { ((TestInteraction) this.playerInteractManager).mode = mode; }
++    }
++
++    private static class TestCraftPlayer extends CraftPlayer {
++        private UUID id;
++        private Set<UUID> hidden;
++        private TestCraftPlayer() { super(null, null); }
++        @Override public UUID getUniqueId() { return this.id; }
++        @Override public boolean canSee(Player other) { return !this.hidden.contains(other.getUniqueId()); }
++    }
++
++    private static class TestInteraction extends PlayerInteractManager {
++        private WorldSettings.EnumGamemode mode = WorldSettings.EnumGamemode.SURVIVAL;
++        private TestInteraction() { super(null); }
++        @Override public WorldSettings.EnumGamemode getGameMode() { return this.mode; }
++    }
++
++    private static class TestConnection extends PlayerConnection {
++        private List<Packet> packets;
++        private TestConnection() { super(null, null, null); }
++        @Override public void sendPacket(Packet packet) { this.packets.add(packet); }
++    }
++}
+diff --git a/src/main/java/net/minecraft/server/PacketCompressor.java b/src/main/java/net/minecraft/server/PacketCompressor.java
+index 8107890ffbc205f5ce7e22c04d62fb8b16d087c2..46f1ac31f6c314c3f15f21f1dc807360320f2035 100644
+--- a/src/main/java/net/minecraft/server/PacketCompressor.java
++++ b/src/main/java/net/minecraft/server/PacketCompressor.java
+@@ -7,7 +7,9 @@ import java.util.zip.Deflater;
+ 
+ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+ 
++    private static final int MAX_RETAINED_INPUT = 1024 * 1024;
+     private final byte[] a = new byte[8192];
++    private byte[] input = new byte[0];
+     private final Deflater b;
+     private int c;
+ 
+@@ -24,11 +26,26 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+             packetdataserializer.b(0);
+             packetdataserializer.writeBytes(bytebuf);
+         } else {
+-            byte[] abyte = new byte[i];
+-
+-            bytebuf.readBytes(abyte);
+-            packetdataserializer.b(abyte.length);
+-            this.b.setInput(abyte, 0, i);
++            byte[] abyte;
++            int offset;
++            if (bytebuf.hasArray()) {
++                abyte = bytebuf.array();
++                offset = bytebuf.arrayOffset() + bytebuf.readerIndex();
++                bytebuf.skipBytes(i);
++            } else {
++                if (i > MAX_RETAINED_INPUT) abyte = new byte[i];
++                else {
++                    if (this.input.length < i) {
++                        int capacity = Math.max(8192, Integer.highestOneBit(i - 1) << 1);
++                        this.input = new byte[capacity];
++                    }
++                    abyte = this.input;
++                }
++                bytebuf.readBytes(abyte, 0, i);
++                offset = 0;
++            }
++            packetdataserializer.b(i);
++            this.b.setInput(abyte, offset, i);
+             this.b.finish();
+ 
+             while (!this.b.finished()) {
+@@ -42,6 +59,13 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+ 
+     }
+ 
++    @Override
++    public void handlerRemoved(ChannelHandlerContext context) throws Exception {
++        this.b.end();
++        this.input = new byte[0];
++        super.handlerRemoved(context);
++    }
++
+     public void a(int i) {
+         this.c = i;
+     }
+diff --git a/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java b/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1c885d9ecc31c5892d86f97cbced35cf044e3e36
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
+@@ -0,0 +1,112 @@
++package net.minecraft.server;
++
++import io.netty.bootstrap.Bootstrap;
++import io.netty.bootstrap.ServerBootstrap;
++import io.netty.buffer.ByteBuf;
++import io.netty.buffer.Unpooled;
++import io.netty.channel.Channel;
++import io.netty.channel.ChannelHandlerContext;
++import io.netty.channel.ChannelInboundHandlerAdapter;
++import io.netty.channel.ChannelInitializer;
++import io.netty.channel.SimpleChannelInboundHandler;
++import io.netty.channel.nio.AbstractNioChannel;
++import io.netty.channel.nio.NioEventLoopGroup;
++import io.netty.channel.socket.SocketChannel;
++import io.netty.channel.socket.nio.NioServerSocketChannel;
++import io.netty.channel.socket.nio.NioSocketChannel;
++import java.lang.reflect.Method;
++import java.lang.reflect.Field;
++import com.hpfxd.pandaspigot.config.PandaSpigotConfig;
++import java.nio.channels.SelectionKey;
++import java.util.concurrent.CompletableFuture;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class NetworkProtocolReadTest extends AbstractTestingBase {
++    @Test
++    public void aQueuedReadClearCannotDisarmReadsAfterAnEarlierProtocolTransitionResumes() throws Exception {
++        Field config = PandaSpigotConfig.class.getDeclaredField("config");
++        config.setAccessible(true);
++        Object previous = config.get(null);
++        config.set(null, new PandaSpigotConfig());
++        NioEventLoopGroup group = new NioEventLoopGroup(1);
++        Channel listener = null;
++        Channel client = null;
++        Channel accepted = null;
++        CompletableFuture<Channel> connection = new CompletableFuture<>();
++        CompletableFuture<Integer> received = new CompletableFuture<>();
++        try {
++            listener = new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
++                    .childHandler(new ChannelInitializer<SocketChannel>() {
++                        @Override protected void initChannel(SocketChannel channel) {
++                            channel.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {
++                                @Override public void channelActive(ChannelHandlerContext context) throws Exception {
++                                    connection.complete(context.channel());
++                                    context.fireChannelActive();
++                                }
++                                @Override protected void channelRead0(ChannelHandlerContext context, ByteBuf message) {
++                                    received.complete((int) message.readUnsignedByte());
++                                }
++                            });
++                        }
++                    }).bind("127.0.0.1", 0).sync().channel();
++            client = new Bootstrap().group(group).channel(NioSocketChannel.class)
++                    .handler(new ChannelInboundHandlerAdapter()).connect(listener.localAddress()).sync().channel();
++            accepted = connection.get(5, TimeUnit.SECONDS);
++            NetworkManager manager = new NetworkManager(EnumProtocolDirection.SERVERBOUND);
++            manager.channel = accepted;
++
++            // Control: reproduce the off-loop clear overtaking an in-loop enable in this Netty version.
++            this.interleave(accepted, () -> manager.channel.config().setAutoRead(false));
++            assertTrue(accepted.config().isAutoRead());
++            assertEquals(0, this.readInterest(accepted));
++            accepted.eventLoop().submit(() -> manager.channel.read()).sync();
++
++            this.interleave(accepted, manager::pauseProtocolReads);
++            assertTrue(accepted.config().isAutoRead());
++            assertEquals(SelectionKey.OP_READ, this.readInterest(accepted));
++            client.writeAndFlush(Unpooled.wrappedBuffer(new byte[]{42})).sync();
++            assertEquals(Integer.valueOf(42), received.get(5, TimeUnit.SECONDS));
++        } finally {
++            if (client != null) client.close().syncUninterruptibly();
++            if (accepted != null) accepted.close().syncUninterruptibly();
++            if (listener != null) listener.close().syncUninterruptibly();
++            group.shutdownGracefully(0, 5, TimeUnit.SECONDS).syncUninterruptibly();
++            config.set(null, previous);
++        }
++    }
++
++    private void interleave(Channel channel, Runnable pause) throws Exception {
++        CountDownLatch entered = new CountDownLatch(1);
++        CountDownLatch paused = new CountDownLatch(1);
++        io.netty.util.concurrent.Future<?> earlierTransition = channel.eventLoop().submit(() -> {
++            entered.countDown();
++            try {
++                if (!paused.await(5, TimeUnit.SECONDS)) throw new AssertionError("Protocol pause did not run");
++            } catch (InterruptedException exception) {
++                Thread.currentThread().interrupt();
++                throw new AssertionError(exception);
++            }
++            channel.config().setAutoRead(true);
++        });
++        assertTrue(entered.await(5, TimeUnit.SECONDS));
++        try {
++            pause.run();
++        } finally {
++            paused.countDown();
++        }
++        earlierTransition.sync();
++        channel.eventLoop().submit(() -> {}).sync();
++    }
++
++    private int readInterest(Channel channel) throws Exception {
++        Method accessor = AbstractNioChannel.class.getDeclaredMethod("selectionKey");
++        accessor.setAccessible(true);
++        SelectionKey key = (SelectionKey) accessor.invoke(channel);
++        return key.interestOps() & SelectionKey.OP_READ;
++    }
++}
+diff --git a/src/test/java/net/minecraft/server/PacketCompressorTest.java b/src/test/java/net/minecraft/server/PacketCompressorTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..1d9ea15faf526aff99d47d8ee8be0737da34a8d7
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/PacketCompressorTest.java
+@@ -0,0 +1,88 @@
++package net.minecraft.server;
++
++import io.netty.buffer.ByteBuf;
++import io.netty.buffer.Unpooled;
++import io.netty.channel.embedded.EmbeddedChannel;
++import java.util.Random;
++import java.util.zip.Deflater;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class PacketCompressorTest {
++    @Test
++    public void heapSlicesAndDirectBuffersKeepTheOriginalCompressedBytesAcrossSizes() {
++        EmbeddedChannel heap = new EmbeddedChannel(new PacketCompressor(256));
++        EmbeddedChannel direct = new EmbeddedChannel(new PacketCompressor(256));
++        try {
++            Random random = new Random(17);
++            for (int size : new int[]{0, 5, 255, 256, 8193, 100000, 17, 2 * 1024 * 1024, 8192}) {
++                byte[] source = new byte[size];
++                random.nextBytes(source);
++                ByteBuf heapInput = Unpooled.buffer(size + 11).writeZero(11).writeBytes(source);
++                ByteBuf directInput = Unpooled.directBuffer(size + 11).writeZero(11).writeBytes(source);
++                heapInput.readerIndex(11);
++                directInput.readerIndex(11);
++                assertTrue(heap.writeOutbound(heapInput));
++                assertTrue(direct.writeOutbound(directInput));
++                byte[] expected = this.originalFrame(source);
++                assertArrayEquals(expected, this.takeFrame(heap));
++                assertArrayEquals(expected, this.takeFrame(direct));
++            }
++        } finally {
++            heap.finishAndReleaseAll();
++            direct.finishAndReleaseAll();
++        }
++    }
++
++    @Test
++    public void removingCompressionLeavesLaterRawWritesIntact() {
++        PacketCompressor compressor = new PacketCompressor(256);
++        EmbeddedChannel channel = new EmbeddedChannel(compressor);
++        try {
++            channel.pipeline().remove(compressor);
++            assertTrue(channel.writeOutbound(Unpooled.wrappedBuffer(new byte[]{1, 2, 3})));
++            assertArrayEquals(new byte[]{1, 2, 3}, this.takeFrame(channel));
++        } finally {
++            channel.finishAndReleaseAll();
++        }
++    }
++
++    private byte[] takeFrame(EmbeddedChannel channel) {
++        ByteBuf output = channel.readOutbound();
++        try {
++            byte[] encoded = new byte[output.readableBytes()];
++            output.readBytes(encoded);
++            return encoded;
++        } finally {
++            output.release();
++        }
++    }
++
++    private byte[] originalFrame(byte[] source) {
++        ByteBuf prefix = Unpooled.buffer();
++        try {
++            PacketDataSerializer serializer = new PacketDataSerializer(prefix);
++            if (source.length < 256) {
++                serializer.b(0);
++                serializer.writeBytes(source);
++            } else {
++                serializer.b(source.length);
++                Deflater deflater = new Deflater();
++                try {
++                    deflater.setInput(source);
++                    deflater.finish();
++                    byte[] buffer = new byte[8192];
++                    while (!deflater.finished()) serializer.writeBytes(buffer, 0, deflater.deflate(buffer));
++                } finally {
++                    deflater.end();
++                }
++            }
++            byte[] bytes = new byte[prefix.readableBytes()];
++            prefix.readBytes(bytes);
++            return bytes;
++        } finally {
++            prefix.release();
++        }
++    }
++}
