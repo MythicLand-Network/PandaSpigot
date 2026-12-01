@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Mon, 30 Nov 2026 08:30:00 +0800
+Subject: [PATCH] Refresh player tracking only on ability transitions
+
+
+diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+--- a/src/main/java/net/minecraft/server/EntityPlayer.java
++++ b/src/main/java/net/minecraft/server/EntityPlayer.java
+@@ -1005,6 +1005,8 @@
+         if (this.playerConnection != null) {
+             this.playerConnection.sendPacket(new PacketPlayOutAbilities(this.abilities));
+             this.B();
++            // PandaSpigot - Viewer eligibility changes with abilities, not potion metadata.
++            if (!this.isClientlessPlayer()) this.u().getTracker().a(this);
+         }
+     }
+ 
+@@ -1124,7 +1126,7 @@
+             super.B();
+         }
+ 
+-        this.u().getTracker().a(this);
++        // PandaSpigot - Ability transitions refresh tracking in updateAbilities().
+     }
+ 
+     public Entity C() {
+diff --git a/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
+new file mode 100644
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
+@@ -0,0 +1,101 @@
++package net.minecraft.server;
++
++import java.lang.reflect.Field;
++import java.util.HashMap;
++import java.util.Map;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class PlayerEffectTrackingTest extends AbstractTestingBase {
++    @Test
++    public void potionRefreshesUpdateMetadataWithoutRescanningWorldViewers() throws Exception {
++        TestPlayer player = player();
++        Map<Integer, MobEffect> effects = new HashMap<>();
++        set(EntityLiving.class, player, "effects", effects);
++        effects.put(MobEffectList.INVISIBILITY.id,
++                new MobEffect(MobEffectList.INVISIBILITY.id, 100, 0, true, true));
++        for (int refresh = 0; refresh < 128; refresh++) player.B();
++        assertTrue(player.invisible);
++        assertEquals(PotionBrewer.a(effects.values()), player.getDataWatcher().getInt(7));
++        assertEquals(1, player.getDataWatcher().getByte(8));
++        effects.clear();
++        player.B();
++        assertFalse(player.invisible);
++        assertEquals(0, player.getDataWatcher().getInt(7));
++        assertEquals(0, player.getDataWatcher().getByte(8));
++        assertEquals("Potion metadata does not change viewer eligibility", 0, player.tracker.refreshes);
++    }
++
++    @Test
++    public void abilityTransitionsStillRefreshTrackingAndClientlessPlayersStayExcluded() throws Exception {
++        TestPlayer player = player();
++        for (boolean spectator : new boolean[]{false, true, false}) {
++            player.spectator = spectator;
++            player.updateAbilities();
++            assertEquals(spectator, player.invisible);
++        }
++        assertEquals(3, player.tracker.refreshes);
++        assertEquals(3, ((TestConnection) player.playerConnection).packets);
++        player.clientless = true;
++        player.updateAbilities();
++        assertEquals(3, player.tracker.refreshes);
++    }
++
++    private static TestPlayer player() throws Exception {
++        TestPlayer player = allocate(TestPlayer.class);
++        player.tracker = allocate(TestTracker.class);
++        TestWorld world = allocate(TestWorld.class);
++        world.tracker = player.tracker;
++        player.world = world;
++        player.playerConnection = allocate(TestConnection.class);
++        player.abilities = new PlayerAbilities();
++        DataWatcher watcher = new DataWatcher(player);
++        watcher.a(7, 0);
++        watcher.a(8, (byte) 0);
++        set(Entity.class, player, "datawatcher", watcher);
++        set(EntityLiving.class, player, "effects", new HashMap<Integer, MobEffect>());
++        return player;
++    }
++
++    private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
++        Field field = owner.getDeclaredField(name);
++        field.setAccessible(true);
++        field.set(target, value);
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static class TestPlayer extends EntityPlayer {
++        private TestTracker tracker;
++        private boolean spectator, clientless, invisible;
++        private TestPlayer() { super(null, null, null, null); }
++        @Override public boolean isSpectator() { return this.spectator; }
++        @Override public boolean isClientlessPlayer() { return this.clientless; }
++        @Override public void setInvisible(boolean invisible) { this.invisible = invisible; }
++    }
++
++    private static class TestWorld extends WorldServer {
++        private TestTracker tracker;
++        private TestWorld() { super(null, null, null, 0, null, null, null); }
++        @Override public EntityTracker getTracker() { return this.tracker; }
++    }
++
++    private static class TestTracker extends EntityTracker {
++        private int refreshes;
++        private TestTracker() { super(null); }
++        @Override public void a(EntityPlayer player) { this.refreshes++; }
++    }
++
++    private static class TestConnection extends PlayerConnection {
++        private int packets;
++        private TestConnection() { super(null, null, null); }
++        @Override public void sendPacket(Packet packet) { this.packets++; }
++    }
++}

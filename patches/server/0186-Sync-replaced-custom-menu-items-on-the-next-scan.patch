@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Mon, 30 Nov 2026 20:00:00 +0800
+Subject: [PATCH] Sync replaced custom menu items on the next scan
+
+
+diff --git a/src/main/java/net/minecraft/server/Container.java b/src/main/java/net/minecraft/server/Container.java
+index 486b940be..33378bd70 100644
+--- a/src/main/java/net/minecraft/server/Container.java
++++ b/src/main/java/net/minecraft/server/Container.java
+@@ -29,6 +29,8 @@ public abstract class Container {
+     protected List<ICrafting> listeners = Lists.newArrayList();
+     private Set<EntityHuman> i = Sets.newHashSet();
+     private int tickCount; // Spigot
++    private static final ItemStack[] NO_TRACKED_SLOTS = new ItemStack[0];
++    private final ItemStack[] observedMenuItems;
+ 
+     // CraftBukkit start
+     public boolean checkReachable = true;
+@@ -42,7 +44,13 @@ public abstract class Container {
+     }
+     // CraftBukkit end
+ 
+-    public Container() {}
++    public Container() {
++        this(0);
++    }
++
++    protected Container(int trackedMenuSlots) {
++        this.observedMenuItems = trackedMenuSlots == 0 ? NO_TRACKED_SLOTS : new ItemStack[trackedMenuSlots];
++    }
+ 
+     protected Slot a(Slot slot) {
+         slot.rawSlotIndex = this.c.size();
+@@ -72,11 +80,15 @@ public abstract class Container {
+     }
+ 
+     public void b() {
++        boolean checkTags = this.tickCount % 20 == 0;
+         for (int i = 0; i < this.c.size(); ++i) {
+             ItemStack itemstack = ((Slot) this.c.get(i)).getItem();
+             ItemStack itemstack1 = (ItemStack) this.b.get(i);
+ 
+-            if (!ItemStack.fastMatches(itemstack1, itemstack) || (tickCount % 20 == 0 && !ItemStack.matches(itemstack1, itemstack))) { // Spigot
++            // Bukkit replaces the stack when a menu changes its lore. Each viewer observes replacements independently.
++            boolean replaced = i < this.observedMenuItems.length && this.observedMenuItems[i] != itemstack;
++            if (replaced) this.observedMenuItems[i] = itemstack;
++            if (!ItemStack.fastMatches(itemstack1, itemstack) || ((checkTags || replaced) && !ItemStack.matches(itemstack1, itemstack))) {
+                 itemstack1 = itemstack == null ? null : itemstack.cloneItemStack();
+                 this.b.set(i, itemstack1);
+ 
+diff --git a/src/main/java/net/minecraft/server/ContainerChest.java b/src/main/java/net/minecraft/server/ContainerChest.java
+index 5a3321737..18b4129f3 100644
+--- a/src/main/java/net/minecraft/server/ContainerChest.java
++++ b/src/main/java/net/minecraft/server/ContainerChest.java
+@@ -2,6 +2,7 @@ package net.minecraft.server;
+ 
+ // CraftBukkit start
+ import org.bukkit.craftbukkit.inventory.CraftInventory;
++import org.bukkit.craftbukkit.inventory.CraftInventoryCustom;
+ import org.bukkit.craftbukkit.inventory.CraftInventoryView;
+ // CraftBukkit end
+ 
+@@ -34,6 +35,7 @@ public class ContainerChest extends Container {
+     // CraftBukkit end
+ 
+     public ContainerChest(IInventory iinventory, IInventory iinventory1, EntityHuman entityhuman) {
++        super(CraftInventoryCustom.isCustomChest(iinventory1) ? iinventory1.getSize() : 0);
+         this.container = iinventory1;
+         this.f = iinventory1.getSize() / 9;
+         iinventory1.startOpen(entityhuman);

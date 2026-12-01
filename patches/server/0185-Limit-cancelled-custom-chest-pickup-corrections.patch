@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Mon, 30 Nov 2026 20:00:00 +0800
+Subject: [PATCH] Limit cancelled custom chest pickup corrections
+
+
+diff --git a/src/main/java/net/minecraft/server/PlayerConnection.java b/src/main/java/net/minecraft/server/PlayerConnection.java
+index bbb0ebc0c..f4d402cfc 100644
+--- a/src/main/java/net/minecraft/server/PlayerConnection.java
++++ b/src/main/java/net/minecraft/server/PlayerConnection.java
+@@ -28,6 +28,7 @@ import java.util.HashSet;
+ 
+ import org.bukkit.craftbukkit.entity.CraftPlayer;
+ import org.bukkit.craftbukkit.event.CraftEventFactory;
++import org.bukkit.craftbukkit.inventory.CraftInventoryCustom;
+ import org.bukkit.craftbukkit.inventory.CraftInventoryView;
+ import org.bukkit.craftbukkit.inventory.CraftItemStack;
+ import org.bukkit.craftbukkit.util.CraftChatMessage;
+@@ -1745,7 +1746,6 @@ public class PlayerConnection implements PacketListenerPlayIn, IUpdatePlayerList
+                             }*/
+                             switch (action) {
+                                 // Modified other slots
+-                                case PICKUP_ALL:
+                                 case MOVE_TO_OTHER_INVENTORY:
+                                 case HOTBAR_MOVE_AND_READD:
+                                 case HOTBAR_SWAP:
+@@ -1754,6 +1754,13 @@ public class PlayerConnection implements PacketListenerPlayIn, IUpdatePlayerList
+                                     this.player.updateInventory(this.player.activeContainer);
+                                     break;
+                                 // Modified cursor and clicked
++                                case PICKUP_ALL:
++                                    if (click != ClickType.LEFT || !this.isPlainCustomChestSlot(inventory, packetplayinwindowclick.b())) {
++                                        this.player.updateInventory(this.player.activeContainer);
++                                        break;
++                                    }
++                                    // A normal chest pickup predicts changes to just the cursor and source slot.
++                                    // Fall through to send the authoritative values after the event handlers ran.
+                                 case PICKUP_SOME:
+                                 case PICKUP_HALF:
+                                 case PICKUP_ONE:
+@@ -1912,6 +1919,14 @@ public class PlayerConnection implements PacketListenerPlayIn, IUpdatePlayerList
+ 
+     }
+ 
++    private boolean isPlainCustomChestSlot(InventoryView view, int rawSlot) {
++        Container active = this.player.activeContainer;
++        return active.getClass() == ContainerChest.class && active.getBukkitView() == view
++                && rawSlot >= 0 && rawSlot < view.getTopInventory().getSize()
++                && active.getSlot(rawSlot).getClass() == Slot.class
++                && CraftInventoryCustom.isCustomChest(((ContainerChest) active).e());
++    }
++
+     public void a(PacketPlayInTransaction packetplayintransaction) {
+         if (this.player.dead) return; // CraftBukkit
+         PlayerConnectionUtils.ensureMainThread(packetplayintransaction, this, this.player.u());
+diff --git a/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java b/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java
+index e99b8ccae..272601fb3 100644
+--- a/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java
++++ b/src/main/java/org/bukkit/craftbukkit/inventory/CraftInventoryCustom.java
+@@ -16,6 +16,10 @@ import net.minecraft.server.IInventory;
+ import net.minecraft.server.ItemStack;
+ 
+ public class CraftInventoryCustom extends CraftInventory {
++    public static boolean isCustomChest(IInventory inventory) {
++        return inventory instanceof MinecraftInventory && ((MinecraftInventory) inventory).getType() == InventoryType.CHEST;
++    }
++
+     public CraftInventoryCustom(InventoryHolder owner, InventoryType type) {
+         super(new MinecraftInventory(owner, type));
+     }
