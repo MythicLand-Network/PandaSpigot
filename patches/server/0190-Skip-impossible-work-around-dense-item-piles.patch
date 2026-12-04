@@ -1,0 +1,384 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Wed, 2 Dec 2026 10:00:00 +0800
+Subject: [PATCH] Skip impossible work around dense item piles
+
+
+diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
+index b75099d6ba0590929361c9105baa5266f2f43426..d2e5c0f8a9aa8020874e887bf76257865d921523 100644
+--- a/src/main/java/net/minecraft/server/Chunk.java
++++ b/src/main/java/net/minecraft/server/Chunk.java
+@@ -1017,7 +1017,9 @@ public class Chunk {
+ 
+         for (int k = i; k <= j; ++k) {
+             List<Entity> slice = this.entitySlices[k];
+-            if (predicate == EntityLiving.COLLIDABLE) slice = this.nonItemEntitySlices[k];
++            if (predicate == EntityLiving.COLLIDABLE || predicate == World.NON_ITEMS) {
++                slice = this.nonItemEntitySlices[k];
++            }
+             if (slice != null && !slice.isEmpty()) {
+                 Iterator iterator = slice.iterator();
+                 // PaperSpigot start - Don't search for inventories if we have none, and that is all we want
+diff --git a/src/main/java/net/minecraft/server/EntityHuman.java b/src/main/java/net/minecraft/server/EntityHuman.java
+index bb5447e0083169602c660d70c477a1b06bcb43a9..bf71373f2f934bc7c810e28970f993bb450a7e5f 100644
+--- a/src/main/java/net/minecraft/server/EntityHuman.java
++++ b/src/main/java/net/minecraft/server/EntityHuman.java
+@@ -433,23 +433,47 @@ public abstract class EntityHuman extends EntityLiving {
+             }
+ 
+             if (this.ae()) { // Spigot: Add this.ae() condition (second !this.isDead near bottom of EntityLiving)
+-                List list = this.world.getEntities(this, axisalignedbb);
++                List list = this.nearbyPickupEntities(axisalignedbb);
+                 this.collideWithNearbyEntities(list);
+             } // Spigot 
+         }
+ 
+     }
+ 
++    List<Entity> nearbyPickupEntities(AxisAlignedBB bounds) {
++        if (this.abilities.canInstantlyBuild || this.inventory.canPickupAnyItem()) {
++            return this.world.getEntities(this, bounds);
++        }
++        List<Entity> candidates = this.world.a(this, bounds, World.NON_ITEMS);
++        for (Entity candidate : candidates) {
++            // An overridden callback may free inventory space before a later item is visited.
++            if (!candidate.dead && World.hasPlayerCollisionCallback(candidate)) {
++                return this.world.getEntities(this, bounds);
++            }
++        }
++        return candidates;
++    }
++
+     void collideWithNearbyEntities(List<Entity> entities) {
+         boolean inventoryFull = false;
++        boolean capacityChecked = false;
++        boolean noItemCapacity = false;
+         for (int i = 0; i < entities.size(); i++) {
+             Entity entity = entities.get(i);
+             if (entity.dead) continue;
+             if (entity.getClass() == EntityItem.class) {
++                if (noItemCapacity) continue;
+                 inventoryFull = ((EntityItem) entity).tryPickup(this, inventoryFull);
++                if (inventoryFull && !capacityChecked) {
++                    noItemCapacity = !this.abilities.canInstantlyBuild && !this.inventory.canPickupAnyItem();
++                    capacityChecked = true;
++                }
++                if (!inventoryFull) capacityChecked = false;
+             } else {
+                 // Other entity callbacks may change inventory contents.
+                 inventoryFull = false;
++                capacityChecked = false;
++                noItemCapacity = false;
+                 entity.d(this);
+             }
+         }
+diff --git a/src/main/java/net/minecraft/server/EntityItem.java b/src/main/java/net/minecraft/server/EntityItem.java
+index 36e92901bf7a281e0c2e071e17de4fc29360ed50..6e08da89176bede54c4511f68f111ac44fff548a 100644
+--- a/src/main/java/net/minecraft/server/EntityItem.java
++++ b/src/main/java/net/minecraft/server/EntityItem.java
+@@ -144,6 +144,10 @@ public class EntityItem extends Entity {
+     // Spigot end
+ 
+     private void w() {
++        // PandaSpigot - A complete stack cannot merge with another non-empty stack.
++        ItemStack stack = this.getItemStack();
++        if (this.pickupDelay == 32767 || this.age == -32768 || stack.getItem() == null) return;
++        if (stack.count > 0 && stack.count >= stack.getMaxStackSize()) return;
+         // Spigot start
+         double radius = world.spigotConfig.itemMerge;
+         Iterator iterator = this.world.a(EntityItem.class, this.getBoundingBox().grow(radius, radius, radius)).iterator();
+diff --git a/src/main/java/net/minecraft/server/PlayerInventory.java b/src/main/java/net/minecraft/server/PlayerInventory.java
+index c72f39e67ca8c2bb236af076460fc72874926899..4db43276dca03e48575695681d208cd05265e241 100644
+--- a/src/main/java/net/minecraft/server/PlayerInventory.java
++++ b/src/main/java/net/minecraft/server/PlayerInventory.java
+@@ -102,6 +102,16 @@ public class PlayerInventory implements IInventory {
+     }
+     // CraftBukkit end
+ 
++    // PandaSpigot - Reused only until an entity callback can change the inventory.
++    boolean canPickupAnyItem() {
++        for (ItemStack item : this.items) {
++            if (item == null) return true;
++            if (item.getItem() != null && item.isStackable()
++                    && item.count < Math.min(item.getMaxStackSize(), this.getMaxStackSize())) return true;
++        }
++        return false;
++    }
++
+     public int getFirstEmptySlotIndex() {
+         for (int i = 0; i < this.items.length; ++i) {
+             if (this.items[i] == null) {
+diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/minecraft/server/World.java
+index a352e0d23d967d87d99fda161f2387a11e6c10a3..66a2738186c1ff9463cd2b6d245863abfbb395aa 100644
+--- a/src/main/java/net/minecraft/server/World.java
++++ b/src/main/java/net/minecraft/server/World.java
+@@ -1378,6 +1378,8 @@ public abstract class World implements IBlockAccess {
+ 
+     // PandaSpigot start
+     static final Predicate<Entity> HARD_COLLISIONS = candidate -> IEntitySelector.d.apply(candidate) && candidate.S() != null;
++    static final Predicate<Entity> NON_ITEMS = candidate ->
++            candidate.getClass() != EntityItem.class && IEntitySelector.d.apply(candidate);
+     private static final ClassValue<CollisionMethods> COLLISION_METHODS = new ClassValue<CollisionMethods>() {
+         @Override
+         protected CollisionMethods computeValue(Class<?> type) {
+@@ -1386,7 +1388,8 @@ public abstract class World implements IBlockAccess {
+                 boolean entityBox = boxOwner != Entity.class && boxOwner != EntityMinecartAbstract.class;
+                 boolean specificBox = type.getMethod("j", Entity.class).getDeclaringClass() != Entity.class;
+                 boolean multipart = type.getMethod("aB").getDeclaringClass() != Entity.class;
+-                return new CollisionMethods(entityBox, specificBox, multipart);
++                boolean playerCallback = type.getMethod("d", EntityHuman.class).getDeclaringClass() != Entity.class;
++                return new CollisionMethods(entityBox, specificBox, multipart, playerCallback);
+             } catch (NoSuchMethodException failure) {
+                 throw new IllegalStateException("Cannot inspect collision methods for " + type.getName(), failure);
+             }
+@@ -1403,6 +1406,10 @@ public abstract class World implements IBlockAccess {
+         return methods.entityBox || methods.multipart;
+     }
+ 
++    static boolean hasPlayerCollisionCallback(Entity entity) {
++        return COLLISION_METHODS.get(entity.getClass()).playerCallback;
++    }
++
+     static boolean hasCollisionBox(Entity moving, Entity candidate) {
+         return IEntitySelector.d.apply(candidate) && (candidate.S() != null || moving.j(candidate) != null);
+     }
+@@ -1411,11 +1418,13 @@ public abstract class World implements IBlockAccess {
+         private final boolean entityBox;
+         private final boolean specificBox;
+         private final boolean multipart;
++        private final boolean playerCallback;
+ 
+-        private CollisionMethods(boolean entityBox, boolean specificBox, boolean multipart) {
++        private CollisionMethods(boolean entityBox, boolean specificBox, boolean multipart, boolean playerCallback) {
+             this.entityBox = entityBox;
+             this.specificBox = specificBox;
+             this.multipart = multipart;
++            this.playerCallback = playerCallback;
+         }
+     }
+     // PandaSpigot end
+diff --git a/src/test/java/net/minecraft/server/ItemPileTest.java b/src/test/java/net/minecraft/server/ItemPileTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..247241e50d75f51964f59c961189e560e710680b
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/ItemPileTest.java
+@@ -0,0 +1,204 @@
++package net.minecraft.server;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.util.Arrays;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++import org.spigotmc.SpigotWorldConfig;
++import com.google.common.base.Predicate;
++
++import static org.junit.Assert.*;
++
++public class ItemPileTest extends AbstractTestingBase {
++    @Test
++    public void fullAndDisabledStacksDoNotSearchForMergePartners() throws Exception {
++        QueryWorld world = world();
++        EntityItem item = item(world, Items.DIAMOND_SWORD, 1);
++        merge(item);
++        assertEquals(0, world.queries);
++        item.setItemStack(new ItemStack(Items.ARROW, 64));
++        merge(item);
++        assertEquals(0, world.queries);
++        item.setItemStack(new ItemStack(Items.ARROW, 1));
++        item.pickupDelay = 32767;
++        merge(item);
++        assertEquals(0, world.queries);
++        item.pickupDelay = 0;
++        Field age = EntityItem.class.getDeclaredField("age");
++        age.setAccessible(true);
++        age.setInt(item, -32768);
++        merge(item);
++        assertEquals(0, world.queries);
++        age.setInt(item, 0);
++        merge(item);
++        assertEquals("Partial stacks keep the normal neighbor query", 1, world.queries);
++    }
++
++    @Test
++    public void fullInventoriesSkipFurtherVanillaDropMetadata() throws Exception {
++        QueryWorld world = world();
++        EntityPlayer player = fullPlayer();
++        EntityItem first = item(world, Items.DIAMOND_SWORD, 1);
++        EntityItem second = item(world, Items.BOW, 1);
++        player.collideWithNearbyEntities(Arrays.asList(first, second));
++        assertEquals(1, ((CountingWatcher) first.getDataWatcher()).reads);
++        assertEquals("No item can enter the inventory after the first rejection",
++                0, ((CountingWatcher) second.getDataWatcher()).reads);
++    }
++
++    @Test
++    public void partialStacksAndOtherEntityCallbacksKeepPickupChecks() throws Exception {
++        QueryWorld world = world();
++        EntityPlayer player = fullPlayer();
++        player.inventory.items[0] = new ItemStack(Items.ARROW, 63);
++        assertTrue(player.inventory.canPickupAnyItem());
++        EntityItem first = item(world, Items.DIAMOND_SWORD, 1);
++        EntityItem second = item(world, Items.BOW, 1);
++        player.collideWithNearbyEntities(Arrays.asList(first, second));
++        assertEquals("A partial stack prevents the full-inventory shortcut",
++                1, ((CountingWatcher) second.getDataWatcher()).reads);
++
++        player.inventory.items[0] = new ItemStack(Items.ARROW, 64);
++        assertFalse(player.inventory.canPickupAnyItem());
++        CallbackItem callback = allocate(CallbackItem.class);
++        first = item(world, Items.DIAMOND_SWORD, 1);
++        second = item(world, Items.BOW, 1);
++        player.collideWithNearbyEntities(Arrays.asList(first, callback, second));
++        assertEquals(1, callback.callbacks);
++        assertEquals("Custom callbacks invalidate the cached inventory capacity",
++                1, ((CountingWatcher) second.getDataWatcher()).reads);
++        player.inventory.items[0] = null;
++        assertTrue(player.inventory.canPickupAnyItem());
++    }
++
++    @Test
++    public void fullInventoryQueriesRetainItemsWhenAnotherCallbackMayChangeCapacity() throws Exception {
++        QueryWorld world = world();
++        EntityPlayer player = fullPlayer();
++        player.world = world;
++        EntityItem item = item(world, Items.DIAMOND_SWORD, 1);
++        EntityArmorStand passive = allocate(EntityArmorStand.class);
++        world.entities.add(item);
++        world.entities.add(passive);
++        AxisAlignedBB bounds = new AxisAlignedBB(-1, -1, -1, 2, 2, 2);
++        assertEquals(Arrays.asList(passive), player.nearbyPickupEntities(bounds));
++        assertSame(World.NON_ITEMS, world.lastPredicate);
++
++        CallbackItem callback = allocate(CallbackItem.class);
++        world.entities.add(callback);
++        assertEquals(world.entities, player.nearbyPickupEntities(bounds));
++        assertSame("An active callback restores the original query before any callback executes",
++                IEntitySelector.d, world.lastPredicate);
++        assertEquals(0, callback.callbacks);
++
++        world.entities.remove(callback);
++        player.inventory.items[0] = new ItemStack(Items.ARROW, 63);
++        assertEquals(world.entities, player.nearbyPickupEntities(bounds));
++        assertSame(IEntitySelector.d, world.lastPredicate);
++        player.inventory.items[0] = new ItemStack(Items.ARROW, 64);
++        player.abilities.canInstantlyBuild = true;
++        assertEquals(world.entities, player.nearbyPickupEntities(bounds));
++        assertSame(IEntitySelector.d, world.lastPredicate);
++    }
++
++    private static EntityPlayer fullPlayer() throws Exception {
++        EntityPlayer player = allocate(EntityPlayer.class);
++        player.inventory = new PlayerInventory(player);
++        player.abilities = new PlayerAbilities();
++        for (int slot = 0; slot < player.inventory.items.length; slot++) {
++            player.inventory.items[slot] = new ItemStack(Items.DIAMOND_SWORD, 1);
++        }
++        return player;
++    }
++
++    private static EntityItem item(QueryWorld world, Item type, int count) {
++        EntityItem item = new EntityItem((World) null);
++        item.world = world;
++        CountingWatcher watcher = new CountingWatcher(item);
++        watcher.add(10, 5);
++        item.datawatcher = watcher;
++        item.setItemStack(new ItemStack(type, count));
++        return item;
++    }
++
++    private static QueryWorld world() throws Exception {
++        QueryWorld world = allocate(QueryWorld.class);
++        world.entities = new ArrayList<>();
++        Field config = World.class.getField("spigotConfig");
++        config.setAccessible(true);
++        SpigotWorldConfig settings = allocate(SpigotWorldConfig.class);
++        settings.itemMerge = 1;
++        config.set(world, settings);
++        return world;
++    }
++
++    private static void merge(EntityItem item) throws Exception {
++        Method method = EntityItem.class.getDeclaredMethod("w");
++        method.setAccessible(true);
++        method.invoke(item);
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static final class CountingWatcher extends DataWatcher {
++        private int reads;
++
++        private CountingWatcher(Entity entity) {
++            super(entity);
++        }
++
++        @Override
++        public ItemStack getItemStack(int id) {
++            this.reads++;
++            return super.getItemStack(id);
++        }
++    }
++
++    private static final class CallbackItem extends EntityItem {
++        private int callbacks;
++
++        private CallbackItem() {
++            super((World) null);
++        }
++
++        @Override
++        public void d(EntityHuman player) {
++            this.callbacks++;
++        }
++    }
++
++    private static final class QueryWorld extends WorldServer {
++        private int queries;
++        private List<Entity> entities;
++        private Predicate<? super Entity> lastPredicate;
++
++        private QueryWorld() {
++            super(null, null, null, 0, null, null, null);
++        }
++
++        @Override
++        public <T extends Entity> List<T> a(Class<? extends T> type, AxisAlignedBB box) {
++            this.queries++;
++            return Collections.emptyList();
++        }
++
++        @Override
++        public List<Entity> a(Entity source, AxisAlignedBB box, Predicate<? super Entity> predicate) {
++            this.lastPredicate = predicate;
++            List<Entity> found = new ArrayList<>();
++            for (Entity entity : this.entities) {
++                if (entity != source && (predicate == null || predicate.apply(entity))) found.add(entity);
++            }
++            return found;
++        }
++    }
++}
+diff --git a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+index 9e5f0e3ddc6cae8652ba98f2686c8985915f115e..a350855cb4b879fbe4881e1878c8656f0eb86218 100644
+--- a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
++++ b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+@@ -143,6 +143,10 @@ public class WorldEntityCollisionTest extends AbstractTestingBase {
+         chunk.a((Entity) null, new AxisAlignedBB(-1, -1, -1, 2, 2, 2), found, EntityLiving.COLLIDABLE);
+         assertEquals(Arrays.asList(custom), found);
+         assertEquals("Collision queries must skip the unfiltered slice", 0, slice.iterations);
++        found.clear();
++        chunk.a((Entity) null, new AxisAlignedBB(-1, -1, -1, 2, 2, 2), found, World.NON_ITEMS);
++        assertEquals(Arrays.asList(custom), found);
++        assertEquals("Full-inventory pickup queries must also use the item-free slice", 0, slice.iterations);
+         chunk.b(custom);
+         found.clear();
+         chunk.a((Entity) null, new AxisAlignedBB(-1, -1, -1, 2, 2, 2), found, EntityLiving.COLLIDABLE);

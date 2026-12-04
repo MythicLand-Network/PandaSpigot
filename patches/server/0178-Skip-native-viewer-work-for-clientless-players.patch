@@ -3,10 +3,12 @@ From: Local Performance <local@localhost>
 Date: Thu, 26 Nov 2026 19:30:00 +0800
 Subject: [PATCH] Skip native viewer work for clientless players
 
+
 diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index 5eed676b22fcf055106e6570b7dc1a28c9070cfa..e7311785d201d6ea78749900db654c2d7ed4ac56 100644
 --- a/src/main/java/net/minecraft/server/EntityPlayer.java
 +++ b/src/main/java/net/minecraft/server/EntityPlayer.java
-@@ -1271,5 +1271,12 @@
+@@ -1271,5 +1271,12 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
          return false;
      }
      // PandaSpigot end
@@ -20,9 +22,10 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
      // CraftBukkit end
  }
 diff --git a/src/main/java/net/minecraft/server/EntityTracker.java b/src/main/java/net/minecraft/server/EntityTracker.java
+index f784e31487e7112a384a90d842d71c39ff40279f..75098c1f719c6ccb0d04389deb29c455f7e5a303 100644
 --- a/src/main/java/net/minecraft/server/EntityTracker.java
 +++ b/src/main/java/net/minecraft/server/EntityTracker.java
-@@ -26,6 +26,9 @@
+@@ -26,6 +26,9 @@ public class EntityTracker {
          if (entity instanceof EntityPlayer) {
              this.addEntity(entity, 512, 2);
              EntityPlayer entityplayer = (EntityPlayer) entity;
@@ -32,7 +35,7 @@ diff --git a/src/main/java/net/minecraft/server/EntityTracker.java b/src/main/ja
              Iterator iterator = this.c.iterator();
  
              while (iterator.hasNext()) {
-@@ -147,7 +150,7 @@
+@@ -147,7 +150,7 @@ public class EntityTracker {
  
      public void untrackEntity(Entity entity) {
          org.spigotmc.AsyncCatcher.catchOp( "entity untrack"); // Spigot
@@ -42,9 +45,10 @@ diff --git a/src/main/java/net/minecraft/server/EntityTracker.java b/src/main/ja
              Iterator iterator = this.c.iterator();
  
 diff --git a/src/main/java/net/minecraft/server/EntityTrackerEntry.java b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
+index 6a20dbf80ee293cd47871db3c7f04d80f2cc3bc0..05034b0c6e746a9bf5a38733b1efa7a245dd8ccd 100644
 --- a/src/main/java/net/minecraft/server/EntityTrackerEntry.java
 +++ b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
-@@ -453,6 +453,9 @@
+@@ -453,6 +453,9 @@ public class EntityTrackerEntry {
  
      public void updatePlayer(EntityPlayer entityplayer) {
          org.spigotmc.AsyncCatcher.catchOp( "player tracker update"); // Spigot
@@ -56,6 +60,7 @@ diff --git a/src/main/java/net/minecraft/server/EntityTrackerEntry.java b/src/ma
                  if (!this.trackedPlayers.contains(entityplayer) && (this.e(entityplayer) || this.tracker.attachedToPlayer)) {
 diff --git a/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java b/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java
 new file mode 100644
+index 0000000000000000000000000000000000000000..765217df6065cce3246804adccaa3696b79466b9
 --- /dev/null
 +++ b/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java
 @@ -0,0 +1,194 @@

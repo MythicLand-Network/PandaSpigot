@@ -25,10 +25,10 @@ index cab6d3912e47d8b3592a1fde65242bbfd208d33c..30f71322cc0b4ac8f464cada5c2c5347
                  }
              }
 diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
-index 45fdd97de1e73b1806fa1624fdc0489589b83cd1..f0ee3a852d1ad2a453df2bd477338bb5ff4ec58f 100644
+index 32cfebbcce237ce5eebe4f1310d51bc08b358467..d461385074b02eaeff5c7be535940013e36d70bf 100644
 --- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
 +++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
-@@ -18,6 +18,29 @@ import org.junit.Test;
+@@ -21,6 +21,29 @@ import org.junit.Test;
  import static org.junit.Assert.*;
  
  public class ChunkNetworkTest extends AbstractTestingBase {

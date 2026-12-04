@@ -3,8 +3,9 @@ From: Local Performance <local@localhost>
 Date: Sat, 21 Nov 2026 19:20:00 +0800
 Subject: [PATCH] Reduce chunk lighting and movement work
 
+
 diff --git a/src/main/java/net/minecraft/server/BiomeCache.java b/src/main/java/net/minecraft/server/BiomeCache.java
-index d67b14b10..1b06c5f5e 100644
+index d67b14b101bb052ae727e0b66ff3c54c6750a72e..1b06c5f5e6f47fda5ebe516a81e5da1c032aa3a4 100644
 --- a/src/main/java/net/minecraft/server/BiomeCache.java
 +++ b/src/main/java/net/minecraft/server/BiomeCache.java
 @@ -73,8 +73,16 @@ public class BiomeCache {
@@ -27,7 +28,7 @@ index d67b14b10..1b06c5f5e 100644
  
          public BiomeBase a(int i, int j) {
 diff --git a/src/main/java/net/minecraft/server/ChunkRegionLoader.java b/src/main/java/net/minecraft/server/ChunkRegionLoader.java
-index 2ce80c31d..86242bd1a 100644
+index 2ce80c31d90b6a8e71a2ef05cc79bfb1ffb943e7..86242bd1ae20e62c2acd65f68df1c0a72952ff17 100644
 --- a/src/main/java/net/minecraft/server/ChunkRegionLoader.java
 +++ b/src/main/java/net/minecraft/server/ChunkRegionLoader.java
 @@ -338,7 +338,6 @@ public class ChunkRegionLoader implements IChunkLoader, IAsyncChunkSaver {
@@ -54,7 +55,7 @@ index 2ce80c31d..86242bd1a 100644
          }
  
 diff --git a/src/main/java/net/minecraft/server/Entity.java b/src/main/java/net/minecraft/server/Entity.java
-index e2b6f0a78..ae14e6323 100644
+index e2b6f0a788fe56cacbadb457a7c65b3412a1b528..ae14e6323c96728961be45d59f5de94961f42793 100644
 --- a/src/main/java/net/minecraft/server/Entity.java
 +++ b/src/main/java/net/minecraft/server/Entity.java
 @@ -546,33 +546,29 @@ public abstract class Entity implements ICommandListener {
@@ -109,7 +110,7 @@ index e2b6f0a78..ae14e6323 100644
                  double d10 = d0;
                  double d11 = d1;
 diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/minecraft/server/World.java
-index 8cb76c9a4..534446964 100644
+index 8cb76c9a41cd75920e92fd23f995f3671a6e49cb..534446964b3b3a3ab43a0a58fecf333c82ed6f04 100644
 --- a/src/main/java/net/minecraft/server/World.java
 +++ b/src/main/java/net/minecraft/server/World.java
 @@ -776,13 +776,8 @@ public abstract class World implements IBlockAccess {

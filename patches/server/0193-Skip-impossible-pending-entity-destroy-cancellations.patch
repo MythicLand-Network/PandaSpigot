@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Wed, 2 Dec 2026 13:19:00 +0800
+Subject: [PATCH] Skip impossible pending entity destroy cancellations
+
+
+diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index 8dc974f9cee5f4fb583f447fe0eaee95a1ead632..8d6e9b76f40479e866833a2a634563b8fecff1d9 100644
+--- a/src/main/java/net/minecraft/server/EntityPlayer.java
++++ b/src/main/java/net/minecraft/server/EntityPlayer.java
+@@ -38,7 +38,7 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+     public final List<ChunkCoordIntPair> chunkCoordIntPairQueue = new PendingChunkList();
+     int outerChunkPacingUntilTick; // PandaSpigot
+     int outerChunkSendPhase = -1; // PandaSpigot
+-    public final java.util.Deque<Integer> removeQueue = new java.util.ArrayDeque<>(); // PandaSpigot
++    public final java.util.Deque<Integer> removeQueue = new PendingEntityRemovals(); // PandaSpigot
+     private final ServerStatisticManager bK;
+     private float bL = Float.MIN_VALUE;
+     private float bM = -1.0E8F;
+diff --git a/src/main/java/net/minecraft/server/PendingEntityRemovals.java b/src/main/java/net/minecraft/server/PendingEntityRemovals.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..4606af72b32420c1fce81afd9831f7c39b0f36f0
+--- /dev/null
++++ b/src/main/java/net/minecraft/server/PendingEntityRemovals.java
+@@ -0,0 +1,32 @@
++package net.minecraft.server;
++
++import java.util.ArrayDeque;
++
++/** The tracker usually asks to cancel a destroy for a newly minted entity ID. */
++final class PendingEntityRemovals extends ArrayDeque<Integer> {
++    private static final long serialVersionUID = 1L;
++    private int upperBound;
++
++    @Override
++    public void addFirst(Integer id) {
++        super.addFirst(id);
++        recordInsertion(id);
++    }
++
++    @Override
++    public void addLast(Integer id) {
++        super.addLast(id);
++        recordInsertion(id);
++    }
++
++    private void recordInsertion(int id) {
++        // A removal can leave the bound too high, but never too low.
++        if (size() == 1 || id > upperBound) upperBound = id;
++    }
++
++    @Override
++    public boolean remove(Object id) {
++        if (id instanceof Integer && ((Integer) id).intValue() > upperBound) return false;
++        return super.remove(id);
++    }
++}
+diff --git a/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java b/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java
+index d24dee1bc1f0fd4947acf54e74f9e5c2774c2a13..f2b055615cfc255a77b9afca4d9e1491f57cc215 100644
+--- a/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java
++++ b/src/test/java/net/minecraft/server/ClientlessEntityTrackerTest.java
+@@ -18,6 +18,24 @@ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+ public class ClientlessEntityTrackerTest extends AbstractTestingBase {
++    @Test
++    public void pendingDestroysPreserveDuplicatesAndOutOfOrderRetracking() {
++        java.util.Deque<Integer> ids = new PendingEntityRemovals();
++        ids.add(5);
++        ids.offerFirst(40);
++        ids.offerLast(7);
++        ids.addAll(java.util.Arrays.asList(8, 90, 40));
++        assertFalse(ids.remove(91));
++        assertTrue(ids.remove(90));
++        assertTrue(ids.remove(40));
++        assertEquals(java.util.Arrays.asList(5, 7, 8, 40), new ArrayList<>(ids));
++        ids.clear();
++        ids.push(-2);
++        ids.offer(-1);
++        assertTrue(ids.remove(-1));
++        assertEquals(Integer.valueOf(-2), ids.poll());
++    }
++
+     private boolean asyncCatcherEnabled;
+ 
+     @Before

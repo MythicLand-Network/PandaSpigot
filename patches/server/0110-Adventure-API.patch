@@ -770,7 +770,7 @@ index 49477a0f4d237db75d869ed91dc5088f4b4385fe..3ab7bb133e31a82313c491d62635c871
      public void setCompassTarget(Location loc) {
          if (getHandle().playerConnection == null) return;
 diff --git a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
-index 82ad58bc282f523548d3318c4e52fc1e3cbf7bcc..2b05648ba22a47f7579f64deabbf38132350c0fe 100644
+index 82ad58bc282f523548d3318c4e52fc1e3cbf7bcc..2222809ff2ac4641e79909a3611ca95b558b39a9 100644
 --- a/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
 +++ b/src/main/java/org/bukkit/craftbukkit/event/CraftEventFactory.java
 @@ -392,7 +392,13 @@ public class CraftEventFactory {
@@ -778,17 +778,16 @@ index 82ad58bc282f523548d3318c4e52fc1e3cbf7bcc..2b05648ba22a47f7579f64deabbf3813
      }
  
 +    // PandaSpigot start - Adventure legacy compatibility
-+    public static PlayerDeathEvent callPlayerDeathEvent(EntityPlayer victim, List<org.bukkit.inventory.ItemStack> drops, String deathMessage, boolean keepInventory) {
+     public static PlayerDeathEvent callPlayerDeathEvent(EntityPlayer victim, List<org.bukkit.inventory.ItemStack> drops, String deathMessage, boolean keepInventory) {
 +        return callPlayerDeathEvent(victim, drops, deathMessage == null ? net.kyori.adventure.text.Component.empty() : net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer.legacySection().deserialize(deathMessage), keepInventory);
 +    }
 +    // PandaSpigot end
 +
--    public static PlayerDeathEvent callPlayerDeathEvent(EntityPlayer victim, List<org.bukkit.inventory.ItemStack> drops, String deathMessage, boolean keepInventory) {
 +    public static PlayerDeathEvent callPlayerDeathEvent(EntityPlayer victim, List<org.bukkit.inventory.ItemStack> drops, net.kyori.adventure.text.Component deathMessage, boolean keepInventory) { // PandaSpigot - Adventure
          CraftPlayer entity = victim.getBukkitEntity();
          PlayerDeathEvent event = new PlayerDeathEvent(entity, drops, victim.getExpReward(), 0, deathMessage);
          event.setKeepInventory(keepInventory);
-@@ -421,7 +421,7 @@ public class CraftEventFactory {
+@@ -421,7 +427,7 @@ public class CraftEventFactory {
      /**
       * Server methods
       */

@@ -3,10 +3,12 @@ From: Codex <codex@localhost>
 Date: Mon, 9 Nov 2026 19:10:00 +0800
 Subject: [PATCH] Store small attribute UUID indexes inline in a flat array
 
+
 diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/main/java/net/minecraft/server/AttributeModifiable.java
+index e32779f0b2b44b085838d390fac0ec4e94d3cfba..a4a8eb793350389bd9200054279eab80f3e13fea 100644
 --- a/src/main/java/net/minecraft/server/AttributeModifiable.java
 +++ b/src/main/java/net/minecraft/server/AttributeModifiable.java
-@@ -6,6 +6,7 @@
+@@ -6,6 +6,7 @@ import java.util.Collection;
  import java.util.Collections;
  import java.util.HashSet;
  import java.util.Map;
@@ -14,7 +16,7 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
  import java.util.Set;
  import java.util.UUID;
  
-@@ -14,7 +15,9 @@
+@@ -14,7 +15,9 @@ public class AttributeModifiable implements AttributeInstance {
      private final AttributeMapBase a;
      private final IAttribute b;
      private Set<AttributeModifier>[] modifiersByOperation;
@@ -25,7 +27,7 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
      private double f;
      private boolean g = true;
      private double h;
-@@ -70,7 +73,13 @@
+@@ -70,7 +73,13 @@ public class AttributeModifiable implements AttributeInstance {
  
      @Override
      public AttributeModifier a(UUID uuid) {
@@ -40,7 +42,7 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
      }
  
      @Override
-@@ -84,9 +93,44 @@
+@@ -84,12 +93,47 @@ public class AttributeModifiable implements AttributeInstance {
              throw new IllegalArgumentException("Modifier is already applied on this attribute!");
          } else {
              this.a(attributemodifier.c()).add(attributemodifier);
@@ -48,9 +50,9 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
 -            modifiersById.put(attributemodifier.a(), attributemodifier);
 +            index(attributemodifier);
              this.f();
-+        }
-+    }
-+
+         }
+     }
+ 
 +    @SuppressWarnings("unchecked")
 +    private Map<UUID, AttributeModifier> largeIndex() {
 +        return (Map<UUID, AttributeModifier>) modifiersById;
@@ -84,10 +86,13 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
 +            }
 +        } else if (modifiersById != null) {
 +            largeIndex().remove(id);
-         }
-     }
- 
-@@ -101,7 +145,7 @@
++        }
++    }
++
+     protected void f() {
+         this.g = true;
+         this.a.a((AttributeInstance) this);
+@@ -101,7 +145,7 @@ public class AttributeModifiable implements AttributeInstance {
              modifiers(i).remove(attributemodifier);
          }
  
@@ -97,9 +102,10 @@ diff --git a/src/main/java/net/minecraft/server/AttributeModifiable.java b/src/m
      }
  
 diff --git a/src/test/java/net/minecraft/server/AttributeModifiableTest.java b/src/test/java/net/minecraft/server/AttributeModifiableTest.java
+index 34a45773d45e72b7f1e6f8c522d4031e56f76f88..d7b978a3950ae2262b1637080cf416769166d098 100644
 --- a/src/test/java/net/minecraft/server/AttributeModifiableTest.java
 +++ b/src/test/java/net/minecraft/server/AttributeModifiableTest.java
-@@ -35,4 +35,31 @@
+@@ -35,4 +35,31 @@ public class AttributeModifiableTest {
          base.c(relative);
          assertEquals(20, value.getValue(), 0);
      }

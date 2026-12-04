@@ -3,33 +3,10 @@ From: Local Performance <local@localhost>
 Date: Tue, 10 Nov 2026 16:40:00 +0800
 Subject: [PATCH] Skip idle network tick flushes
 
---- a/src/main/java/net/minecraft/server/NetworkManager.java
-+++ b/src/main/java/net/minecraft/server/NetworkManager.java
-@@ -91,6 +91,7 @@
-     private final java.util.concurrent.atomic.AtomicInteger packetWrites = new java.util.concurrent.atomic.AtomicInteger();
-     private int flushPacketsStart;
-     private final Object flushLock = new Object();
-+    private final NetworkFlushHandler flushHandler = new NetworkFlushHandler(); // PandaSpigot - Skip idle tick flushes
- 
-     public void disableAutomaticFlush() {
-         synchronized (this.flushLock) {
-@@ -152,6 +153,7 @@
-     public void channelActive(ChannelHandlerContext channelhandlercontext) throws Exception {
-         super.channelActive(channelhandlercontext);
-         this.channel = channelhandlercontext.channel();
-+        this.channel.pipeline().addFirst("pending_flush", this.flushHandler); // PandaSpigot - Observe all outbound writes and actual flushes
-         this.l = this.channel.remoteAddress();
-         // Spigot Start
-         this.preparing = false;
-@@ -442,7 +444,7 @@
-             ((IUpdatePlayerListBox) this.m).c();
-         }
- 
--        if (enableExplicitFlush) this.channel.eventLoop().execute(() -> this.channel.flush()); // PandaSpigot - Allow Disabling Explicit Network Manager Flushing
-+        if (enableExplicitFlush) this.flushHandler.flushIfNeeded(this.channel); // PandaSpigot - Skip idle tick flushes
-     }
- 
-     public SocketAddress getSocketAddress() {
+
+diff --git a/src/main/java/net/minecraft/server/NetworkFlushHandler.java b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..43d51cfa36fb0711afa96c03196d9164f3460c19
 --- /dev/null
 +++ b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
 @@ -0,0 +1,34 @@
@@ -67,6 +44,38 @@ Subject: [PATCH] Skip idle network tick flushes
 +        });
 +    }
 +}
+diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
+index 78f48ee69a96cd10882bf56d83dc78c7ac21e22b..9f509d01be127033a9c867defe299b548d3da143 100644
+--- a/src/main/java/net/minecraft/server/NetworkManager.java
++++ b/src/main/java/net/minecraft/server/NetworkManager.java
+@@ -91,6 +91,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+     private final java.util.concurrent.atomic.AtomicInteger packetWrites = new java.util.concurrent.atomic.AtomicInteger();
+     private int flushPacketsStart;
+     private final Object flushLock = new Object();
++    private final NetworkFlushHandler flushHandler = new NetworkFlushHandler(); // PandaSpigot - Skip idle tick flushes
+ 
+     public void disableAutomaticFlush() {
+         synchronized (this.flushLock) {
+@@ -152,6 +153,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+     public void channelActive(ChannelHandlerContext channelhandlercontext) throws Exception {
+         super.channelActive(channelhandlercontext);
+         this.channel = channelhandlercontext.channel();
++        this.channel.pipeline().addFirst("pending_flush", this.flushHandler); // PandaSpigot - Observe all outbound writes and actual flushes
+         this.l = this.channel.remoteAddress();
+         // Spigot Start
+         this.preparing = false;
+@@ -442,7 +444,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+             ((IUpdatePlayerListBox) this.m).c();
+         }
+ 
+-        if (enableExplicitFlush) this.channel.eventLoop().execute(() -> this.channel.flush()); // PandaSpigot - Allow Disabling Explicit Network Manager Flushing
++        if (enableExplicitFlush) this.flushHandler.flushIfNeeded(this.channel); // PandaSpigot - Skip idle tick flushes
+     }
+ 
+     public SocketAddress getSocketAddress() {
+diff --git a/src/test/java/net/minecraft/server/NetworkFlushTest.java b/src/test/java/net/minecraft/server/NetworkFlushTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..67c856a7cf1dcc94d0c59b3f1954038f411bbb6d
 --- /dev/null
 +++ b/src/test/java/net/minecraft/server/NetworkFlushTest.java
 @@ -0,0 +1,127 @@

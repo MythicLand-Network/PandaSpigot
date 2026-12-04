@@ -1,0 +1,178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Wed, 2 Dec 2026 09:00:00 +0800
+Subject: [PATCH] Index non-item entities for dense drop queries
+
+
+diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
+index 3614befc1bd5680d79298d4de5c95ae877828c9c..b75099d6ba0590929361c9105baa5266f2f43426 100644
+--- a/src/main/java/net/minecraft/server/Chunk.java
++++ b/src/main/java/net/minecraft/server/Chunk.java
+@@ -37,6 +37,8 @@ public class Chunk {
+     private boolean k;
+     public final Map<BlockPosition, TileEntity> tileEntities;
+     public final List<Entity>[] entitySlices; // Spigot
++    // PandaSpigot - Collision and living-entity queries must not scan dense vanilla item piles.
++    private final List<Entity>[] nonItemEntitySlices = (List[]) new List[16];
+     // PaperSpigot start - track the number of minecarts and items
+     // Keep this synced with entitySlices.add() and entitySlices.remove()
+     private final int[] itemCounts = new int[16];
+@@ -758,6 +760,12 @@ public class Chunk {
+         entity.af = k;
+         entity.ag = this.locZ;
+         this.entitySlices[k].add(entity);
++        if (entity.getClass() != EntityItem.class) {
++            if (this.nonItemEntitySlices[k] == null) {
++                this.nonItemEntitySlices[k] = new org.bukkit.craftbukkit.util.UnsafeList<>();
++            }
++            this.nonItemEntitySlices[k].add(entity);
++        }
+         if (World.canProvideHardCollisionBox(entity)) ++this.hardCollisionEntityCount; // PandaSpigot
+         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
+             ++this.minecartOrMultipartCount;
+@@ -801,6 +809,9 @@ public class Chunk {
+         }
+ 
+         if (!this.entitySlices[i].remove(entity)) return; // PandaSpigot
++        if (entity.getClass() != EntityItem.class) {
++            this.nonItemEntitySlices[i].remove(entity);
++        }
+         if (World.canProvideHardCollisionBox(entity)) --this.hardCollisionEntityCount; // PandaSpigot
+         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
+             --this.minecartOrMultipartCount;
+@@ -1005,8 +1016,10 @@ public class Chunk {
+         j = MathHelper.clamp(j, 0, this.entitySlices.length - 1);
+ 
+         for (int k = i; k <= j; ++k) {
+-            if (!this.entitySlices[k].isEmpty()) {
+-                Iterator iterator = this.entitySlices[k].iterator();
++            List<Entity> slice = this.entitySlices[k];
++            if (predicate == EntityLiving.COLLIDABLE) slice = this.nonItemEntitySlices[k];
++            if (slice != null && !slice.isEmpty()) {
++                Iterator iterator = slice.iterator();
+                 // PaperSpigot start - Don't search for inventories if we have none, and that is all we want
+                 /*
+                  * We check if they want inventories by seeing if it is the static `IEntitySelector.c`
+@@ -1060,7 +1073,10 @@ public class Chunk {
+         // PaperSpigot end
+         for (int k = i; k <= j; ++k) {
+             if (counts != null && counts[k] <= 0) continue; // PaperSpigot - Don't check a chunk if it doesn't have the type we are looking for
+-            Iterator iterator = this.entitySlices[k].iterator(); // Spigot
++            List<Entity> slice = this.entitySlices[k];
++            if (EntityLiving.class.isAssignableFrom(oclass)) slice = this.nonItemEntitySlices[k];
++            if (slice == null) continue;
++            Iterator iterator = slice.iterator(); // Spigot
+ 
+             while (iterator.hasNext()) {
+                 Entity entity = (Entity) iterator.next();
+diff --git a/src/main/java/net/minecraft/server/EntityHuman.java b/src/main/java/net/minecraft/server/EntityHuman.java
+index 5b4e3dddbe72162733b2b86a58ad3d402f105508..bb5447e0083169602c660d70c477a1b06bcb43a9 100644
+--- a/src/main/java/net/minecraft/server/EntityHuman.java
++++ b/src/main/java/net/minecraft/server/EntityHuman.java
+@@ -432,9 +432,8 @@ public abstract class EntityHuman extends EntityLiving {
+                 axisalignedbb = this.getBoundingBox().grow(1.0D, 0.5D, 1.0D);
+             }
+ 
+-            List list = this.world.getEntities(this, axisalignedbb);
+-
+             if (this.ae()) { // Spigot: Add this.ae() condition (second !this.isDead near bottom of EntityLiving)
++                List list = this.world.getEntities(this, axisalignedbb);
+                 this.collideWithNearbyEntities(list);
+             } // Spigot 
+         }
+diff --git a/src/main/java/net/minecraft/server/EntityLiving.java b/src/main/java/net/minecraft/server/EntityLiving.java
+index e90b5b60d08fd8d8f96a39dcb057f1acb3aa8d9d..9b1b37a101e6163122dc833fc2f1d31a7652fbcf 100644
+--- a/src/main/java/net/minecraft/server/EntityLiving.java
++++ b/src/main/java/net/minecraft/server/EntityLiving.java
+@@ -33,7 +33,7 @@ import org.spigotmc.event.entity.EntityDismountEvent;
+ 
+ public abstract class EntityLiving extends Entity {
+ 
+-    private static final Predicate<Entity> COLLIDABLE = entity -> IEntitySelector.d.apply(entity) && entity.ae();
++    static final Predicate<Entity> COLLIDABLE = entity -> IEntitySelector.d.apply(entity) && entity.ae();
+     private static final UUID a = UUID.fromString("662A6B8D-DA3E-4C1C-8813-96EA6097278D");
+     private static final AttributeModifier b = (new AttributeModifier(EntityLiving.a, "Sprinting speed boost", 0.30000001192092896D, 2)).a(false);
+     private AttributeMapBase c;
+diff --git a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+index d4f419b9dd8c3a85c0630b5cc68952acf652658e..9e5f0e3ddc6cae8652ba98f2686c8985915f115e 100644
+--- a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
++++ b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+@@ -88,6 +88,78 @@ public class WorldEntityCollisionTest extends AbstractTestingBase {
+         chunk.b(parent);
+     }
+ 
++    @Test
++    public void livingQueriesSkipItemPilesAndFollowSectionMembership() throws Exception {
++        Chunk chunk = new Chunk(null, 0, 0);
++        CountingSlice slice = new CountingSlice();
++        chunk.entitySlices[0] = slice;
++        EntityPlayer first = player(WorldSettings.EnumGamemode.SURVIVAL);
++        EntityPlayer second = player(WorldSettings.EnumGamemode.SURVIVAL);
++        EntityItem item = allocate(EntityItem.class);
++        item.a(new AxisAlignedBB(0, 0, 0, 1, 1, 1));
++        chunk.a(first);
++        chunk.a(item);
++        chunk.a(second);
++        AxisAlignedBB area = new AxisAlignedBB(-1, -1, -1, 2, 2, 2);
++        List<EntityLiving> living = new ArrayList<>();
++        chunk.a(EntityLiving.class, area, living, null);
++        assertEquals(Arrays.asList(first, second), living);
++        assertEquals("Living queries must use the item-free slice", 0, slice.iterations);
++
++        List<Entity> all = new ArrayList<>();
++        chunk.a((Entity) null, area, all, null);
++        assertEquals("Unfiltered queries still include drops in their original order",
++                Arrays.asList(first, item, second), all);
++
++        chunk.a(first, 0);
++        first.locY = 32;
++        first.a(new AxisAlignedBB(0, 32, 0, 1, 33, 1));
++        chunk.a(first);
++        living.clear();
++        chunk.a(EntityLiving.class, area, living, null);
++        assertEquals(Arrays.asList(second), living);
++        living.clear();
++        chunk.a(EntityLiving.class, new AxisAlignedBB(-1, 31, -1, 2, 34, 2), living, null);
++        assertEquals(Arrays.asList(first), living);
++        chunk.b(first);
++        chunk.b(first);
++        living.clear();
++        chunk.a(EntityLiving.class, new AxisAlignedBB(-1, 31, -1, 2, 34, 2), living, null);
++        assertTrue("Removing a moved entity must clear its item-free slice", living.isEmpty());
++    }
++
++    @Test
++    public void collisionQueriesKeepCustomItemCallbacks() throws Exception {
++        Chunk chunk = new Chunk(null, 0, 0);
++        CountingSlice slice = new CountingSlice();
++        chunk.entitySlices[0] = slice;
++        EntityItem item = allocate(EntityItem.class);
++        item.a(new AxisAlignedBB(0, 0, 0, 1, 1, 1));
++        CollidableItem custom = allocate(CollidableItem.class);
++        custom.a(new AxisAlignedBB(0, 0, 0, 1, 1, 1));
++        chunk.a(item);
++        chunk.a(custom);
++        List<Entity> found = new ArrayList<>();
++        chunk.a((Entity) null, new AxisAlignedBB(-1, -1, -1, 2, 2, 2), found, EntityLiving.COLLIDABLE);
++        assertEquals(Arrays.asList(custom), found);
++        assertEquals("Collision queries must skip the unfiltered slice", 0, slice.iterations);
++        chunk.b(custom);
++        found.clear();
++        chunk.a((Entity) null, new AxisAlignedBB(-1, -1, -1, 2, 2, 2), found, EntityLiving.COLLIDABLE);
++        assertTrue(found.isEmpty());
++    }
++
++    private static final class CollidableItem extends EntityItem {
++        private CollidableItem() {
++            super((World) null);
++        }
++
++        @Override
++        public boolean ae() {
++            return true;
++        }
++    }
++
+     private static final class CountingSlice extends ArrayList<Entity> {
+         private int iterations;
+ 

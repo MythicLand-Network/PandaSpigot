@@ -1,0 +1,237 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Thu, 3 Dec 2026 19:17:17 +0800
+Subject: [PATCH] Reuse chunk tick viewer membership snapshots
+
+
+diff --git a/src/main/java/net/minecraft/server/PlayerChunkMap.java b/src/main/java/net/minecraft/server/PlayerChunkMap.java
+index 1dcb2574f7d76d994c23e5aafbb4d11743b6396e..1ba14e0b1974099b5c30718a968fa63af9df3333 100644
+--- a/src/main/java/net/minecraft/server/PlayerChunkMap.java
++++ b/src/main/java/net/minecraft/server/PlayerChunkMap.java
+@@ -434,6 +434,8 @@ public class PlayerChunkMap {
+ 
+         // PandaSpigot - Preserve viewer order without low-bit clustering or per-viewer nodes.
+         private final Collection<EntityPlayer> b = new gnu.trove.set.hash.TLinkedHashSet<>();
++        // PandaSpigot - Main-thread membership snapshot; positions and spectator mode stay live.
++        private EntityPlayer[] tickingPlayers;
+         private final ChunkCoordIntPair location;
+         private short[] dirtyBlocks = new short[64];
+         private int dirtyCount;
+@@ -468,6 +470,7 @@ public class PlayerChunkMap {
+                 }
+ 
+                 this.b.add(entityplayer);
++                this.tickingPlayers = null; // PandaSpigot
+                 // PandaSpigot start - Queue view chunks only while they have viewers
+                 if (this.loaded) {
+                     entityplayer.chunkCoordIntPairQueue.add(this.location);
+@@ -484,6 +487,7 @@ public class PlayerChunkMap {
+                 // CraftBukkit start - If we haven't loaded yet don't load the chunk just so we can clean it up
+                 if (!this.loaded) {
+                     this.b.remove(entityplayer);
++                    this.tickingPlayers = null; // PandaSpigot
+ 
+                     if (this.b.isEmpty()) {
+                         ChunkIOExecutor.dropQueuedChunkLoad(PlayerChunkMap.this.a(), this.location.x, this.location.z, this.loadedRunnable);
+@@ -509,6 +513,7 @@ public class PlayerChunkMap {
+                 }
+ 
+                 this.b.remove(entityplayer);
++                this.tickingPlayers = null; // PandaSpigot
+                 entityplayer.chunkCoordIntPairQueue.remove(this.location);
+                 org.bukkit.Chunk bukkitChunk = chunk.bukkitChunk;
+                 if (bukkitChunk != null && io.papermc.paper.event.packet.PlayerChunkUnloadEvent.getHandlerList().getRegisteredListeners().length != 0) {
+@@ -642,11 +647,20 @@ public class PlayerChunkMap {
+             double rangeSquared = range * range;
+             double centerX = this.location.x * 16 + 8;
+             double centerZ = this.location.z * 16 + 8;
++            if (predicate == NON_SPECTATOR_PREDICATE) {
++                if (this.tickingPlayers == null) {
++                    this.tickingPlayers = this.b.toArray(new EntityPlayer[this.b.size()]);
++                }
++                for (EntityPlayer player : this.tickingPlayers) {
++                    if (predicate.apply(player) && this.inRange(player, centerX, centerZ, rangeSquared)) {
++                        return true;
++                    }
++                }
++                return false;
++            }
+             for (EntityPlayer player : this.b) {
+                 if (!predicate.apply(player)) continue;
+-                double deltaX = centerX - player.locX;
+-                double deltaZ = centerZ - player.locZ;
+-                if (deltaX * deltaX + deltaZ * deltaZ < rangeSquared) {
++                if (this.inRange(player, centerX, centerZ, rangeSquared)) {
+                     return true;
+                 }
+             }
+@@ -654,6 +668,12 @@ public class PlayerChunkMap {
+             return false;
+         }
+ 
++        private boolean inRange(EntityPlayer player, double centerX, double centerZ, double rangeSquared) {
++            double deltaX = centerX - player.locX;
++            double deltaZ = centerZ - player.locZ;
++            return deltaX * deltaX + deltaZ * deltaZ < rangeSquared;
++        }
++
+         public Chunk getChunk() {
+             return this.chunk;
+         }
+diff --git a/src/test/java/net/minecraft/server/ChunkWatcherSnapshotTest.java b/src/test/java/net/minecraft/server/ChunkWatcherSnapshotTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..19657dd42d25b3cc5b6ea09530f1f954d8d01d2f
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/ChunkWatcherSnapshotTest.java
+@@ -0,0 +1,151 @@
++package net.minecraft.server;
++
++import com.google.common.base.Predicate;
++
++import java.lang.reflect.Field;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collection;
++import java.util.List;
++
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class ChunkWatcherSnapshotTest extends AbstractTestingBase {
++    @Test
++    public void selectionReadsLivePositionsAndModesWithStrictRange() throws Exception {
++        Viewer first = viewer(1, 1000);
++        Viewer second = viewer(2, 8);
++        PlayerChunkMap.PlayerChunk chunk = chunk(first, second);
++        assertTrue(chunk.hasPlayerMatching(16, ticking()));
++        second.locX = 24;
++        assertFalse(chunk.hasPlayerMatching(16, ticking()));
++        first.locX = 8;
++        assertTrue(chunk.hasPlayerMatching(16, ticking()));
++        first.spectator = true;
++        assertFalse(chunk.hasPlayerMatching(16, ticking()));
++        first.spectator = false;
++        assertTrue(chunk.hasPlayerMatching(16, ticking()));
++        assertFalse(chunk.hasPlayerMatching(0, ticking()));
++        assertFalse(chunk.hasPlayerMatching(Double.NaN, ticking()));
++    }
++
++    @Test
++    public void additionsAndBothRemovalPathsImmediatelyChangeSelectionIncludingEqualIds() throws Exception {
++        for (boolean loaded : new boolean[]{false, true}) {
++            Viewer far = viewer(1, 1000);
++            Viewer near = viewer(2, 8);
++            PlayerChunkMap.PlayerChunk chunk = chunk(far);
++            set(chunk, "loaded", loaded);
++            set(chunk, "loadedRunnable", (Runnable) () -> {});
++            assertFalse(chunk.hasPlayerMatching(16, ticking()));
++            chunk.a(near);
++            assertTrue(chunk.hasPlayerMatching(16, ticking()));
++            chunk.b(viewer(2, 8));
++            assertFalse("Removing an equal entity ID must remove its cached membership", chunk.hasPlayerMatching(16, ticking()));
++            chunk.a(near);
++            assertTrue(chunk.hasPlayerMatching(16, ticking()));
++        }
++    }
++
++    @Test
++    public void customPredicatesKeepTheirEvaluationOrderAfterBuiltInSelection() throws Exception {
++        Viewer first = viewer(1, 1000);
++        Viewer second = viewer(2, 8);
++        PlayerChunkMap.PlayerChunk chunk = chunk(first, second);
++        assertTrue(chunk.hasPlayerMatching(16, ticking()));
++        List<EntityPlayer> calls = new ArrayList<>();
++        assertTrue(chunk.hasPlayerMatching(16, player -> {
++            calls.add(player);
++            return true;
++        }));
++        assertEquals(Arrays.asList(first, second), calls);
++    }
++
++    private static PlayerChunkMap.PlayerChunk chunk(Viewer... players) throws Exception {
++        QueryWorld world = allocate(QueryWorld.class);
++        world.chunk = allocate(UnreadyChunk.class);
++        PlayerChunkMap map = allocate(PlayerChunkMap.class);
++        set(map, "world", world);
++        PlayerChunkMap.PlayerChunk chunk = map.new PlayerChunk(0, 0);
++        Field members = PlayerChunkMap.PlayerChunk.class.getDeclaredField("b");
++        members.setAccessible(true);
++        ((Collection<EntityPlayer>) members.get(chunk)).addAll(Arrays.asList(players));
++        return chunk;
++    }
++
++    private static Viewer viewer(int id, double x) throws Exception {
++        Viewer player = allocate(Viewer.class);
++        set(player, "id", id);
++        set(player, "chunkCoordIntPairQueue", new ArrayList<ChunkCoordIntPair>());
++        player.locX = x;
++        player.locZ = 8;
++        return player;
++    }
++
++    private static Predicate<EntityPlayer> ticking() throws Exception {
++        Field field = PlayerChunkMap.class.getDeclaredField("NON_SPECTATOR_PREDICATE");
++        field.setAccessible(true);
++        return (Predicate<EntityPlayer>) field.get(null);
++    }
++
++    private static void set(Object target, String name, Object value) throws Exception {
++        for (Class<?> type = target.getClass(); type != null; type = type.getSuperclass()) {
++            try {
++                Field field = type.getDeclaredField(name);
++                field.setAccessible(true);
++                field.set(target, value);
++                return;
++            } catch (NoSuchFieldException ignored) {
++                // The field may be declared on a superclass.
++            }
++        }
++        throw new NoSuchFieldException(name);
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static class Viewer extends EntityPlayer {
++        private boolean spectator;
++
++        private Viewer() {
++            super(null, null, null, null);
++        }
++
++        @Override
++        public boolean isSpectator() {
++            return this.spectator;
++        }
++    }
++
++    private static class UnreadyChunk extends Chunk {
++        private UnreadyChunk() {
++            super(null, 0, 0);
++        }
++
++        @Override
++        public boolean isReady() {
++            return false;
++        }
++    }
++
++    private static class QueryWorld extends WorldServer {
++        private Chunk chunk;
++
++        private QueryWorld() {
++            super(null, null, null, 0, null, null, null);
++        }
++
++        @Override
++        public Chunk getChunkAt(int x, int z) {
++            return this.chunk;
++        }
++    }
++}

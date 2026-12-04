@@ -1,11 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
-Date: Sat, 07 Nov 2026 05:28:10 +0000
+Date: Sat, 7 Nov 2026 05:28:10 +0000
 Subject: [PATCH] Reuse repeated map palette matches
 
 
 diff --git a/src/main/java/org/bukkit/map/MapPalette.java b/src/main/java/org/bukkit/map/MapPalette.java
-index 3aca081d..48a396b4 100644
+index 3aca081de2e22de8cfcf3dcf80ebffb37222e5c6..48a396b4812d222149b8f5e38b7a45ced1feb47b 100644
 --- a/src/main/java/org/bukkit/map/MapPalette.java
 +++ b/src/main/java/org/bukkit/map/MapPalette.java
 @@ -173,8 +173,24 @@ public final class MapPalette {
@@ -36,7 +36,7 @@ index 3aca081d..48a396b4 100644
      }
 diff --git a/src/test/java/org/bukkit/map/MapPaletteTest.java b/src/test/java/org/bukkit/map/MapPaletteTest.java
 new file mode 100644
-index 00000000..ab78bd63
+index 0000000000000000000000000000000000000000..ab78bd63f48977d0122101951e056373ea074ba8
 --- /dev/null
 +++ b/src/test/java/org/bukkit/map/MapPaletteTest.java
 @@ -0,0 +1,37 @@

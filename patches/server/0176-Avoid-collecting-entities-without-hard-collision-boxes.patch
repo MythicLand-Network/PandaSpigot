@@ -3,10 +3,48 @@ From: Local Performance <local@localhost>
 Date: Mon, 23 Nov 2026 09:30:00 +0800
 Subject: [PATCH] Avoid collecting entities without hard collision boxes
 
+
+diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
+index 72b6dc8bdbbb0353743bda2c66874f72bd9f23ca..b425b24e45199ae610d23b9b343453e4b2ad30f5 100644
+--- a/src/main/java/net/minecraft/server/Chunk.java
++++ b/src/main/java/net/minecraft/server/Chunk.java
+@@ -42,6 +42,7 @@ public class Chunk {
+     private final int[] itemCounts = new int[16];
+     private final int[] inventoryEntityCounts = new int[16];
+     private int minecartOrMultipartCount;
++    private int hardCollisionEntityCount; // PandaSpigot - Includes custom boxes and multipart candidates.
+     // PaperSpigot end
+     private boolean done;
+     private boolean lit;
+@@ -753,6 +754,7 @@ public class Chunk {
+         entity.af = k;
+         entity.ag = this.locZ;
+         this.entitySlices[k].add(entity);
++        if (World.canProvideHardCollisionBox(entity)) ++this.hardCollisionEntityCount; // PandaSpigot
+         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
+             ++this.minecartOrMultipartCount;
+         }
+@@ -795,6 +797,7 @@ public class Chunk {
+         }
+ 
+         if (!this.entitySlices[i].remove(entity)) return; // PandaSpigot
++        if (World.canProvideHardCollisionBox(entity)) --this.hardCollisionEntityCount; // PandaSpigot
+         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
+             --this.minecartOrMultipartCount;
+         }
+@@ -990,6 +993,7 @@ public class Chunk {
+ 
+     public void a(Entity entity, AxisAlignedBB axisalignedbb, List<Entity> list, Predicate<? super Entity> predicate) {
+         if (this.minecartOrMultipartCount == 0 && predicate == EntityArmorStand.MINECARTS) return;
++        if (this.hardCollisionEntityCount == 0 && predicate == World.HARD_COLLISIONS) return; // PandaSpigot
+         int i = MathHelper.floor((axisalignedbb.b - 2.0D) / 16.0D);
+         int j = MathHelper.floor((axisalignedbb.e + 2.0D) / 16.0D);
+ 
 diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/minecraft/server/World.java
+index 534446964b3b3a3ab43a0a58fecf333c82ed6f04..a352e0d23d967d87d99fda161f2387a11e6c10a3 100644
 --- a/src/main/java/net/minecraft/server/World.java
 +++ b/src/main/java/net/minecraft/server/World.java
-@@ -1354,7 +1354,9 @@
+@@ -1354,7 +1354,9 @@ public abstract class World implements IBlockAccess {
          if (entity instanceof EntityArmorStand) return arraylist; // PandaSpigot - Optimize armor stand movement
  
          double d0 = 0.25D;
@@ -17,11 +55,10 @@ diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/m
  
          for (int j2 = 0; j2 < list.size(); ++j2) {
              if (entity.passenger != list && entity.vehicle != list) {
-@@ -1373,6 +1375,50 @@
- 
+@@ -1374,6 +1376,50 @@ public abstract class World implements IBlockAccess {
          return arraylist;
      }
-+
+ 
 +    // PandaSpigot start
 +    static final Predicate<Entity> HARD_COLLISIONS = candidate -> IEntitySelector.d.apply(candidate) && candidate.S() != null;
 +    private static final ClassValue<CollisionMethods> COLLISION_METHODS = new ClassValue<CollisionMethods>() {
@@ -65,46 +102,13 @@ diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/m
 +        }
 +    }
 +    // PandaSpigot end
- 
++
      public boolean a(WorldBorder worldborder, Entity entity) {
          double d0 = worldborder.b();
-diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
---- a/src/main/java/net/minecraft/server/Chunk.java
-+++ b/src/main/java/net/minecraft/server/Chunk.java
-@@ -42,6 +42,7 @@
-     private final int[] itemCounts = new int[16];
-     private final int[] inventoryEntityCounts = new int[16];
-     private int minecartOrMultipartCount;
-+    private int hardCollisionEntityCount; // PandaSpigot - Includes custom boxes and multipart candidates.
-     // PaperSpigot end
-     private boolean done;
-     private boolean lit;
-@@ -753,6 +754,7 @@
-         entity.af = k;
-         entity.ag = this.locZ;
-         this.entitySlices[k].add(entity);
-+        if (World.canProvideHardCollisionBox(entity)) ++this.hardCollisionEntityCount; // PandaSpigot
-         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
-             ++this.minecartOrMultipartCount;
-         }
-@@ -795,6 +797,7 @@
-         }
- 
-         if (!this.entitySlices[i].remove(entity)) return; // PandaSpigot
-+        if (World.canProvideHardCollisionBox(entity)) --this.hardCollisionEntityCount; // PandaSpigot
-         if (entity instanceof EntityMinecartAbstract || entity.aB() != null) {
-             --this.minecartOrMultipartCount;
-         }
-@@ -990,6 +993,7 @@
- 
-     public void a(Entity entity, AxisAlignedBB axisalignedbb, List<Entity> list, Predicate<? super Entity> predicate) {
-         if (this.minecartOrMultipartCount == 0 && predicate == EntityArmorStand.MINECARTS) return;
-+        if (this.hardCollisionEntityCount == 0 && predicate == World.HARD_COLLISIONS) return; // PandaSpigot
-         int i = MathHelper.floor((axisalignedbb.b - 2.0D) / 16.0D);
-         int j = MathHelper.floor((axisalignedbb.e + 2.0D) / 16.0D);
- 
+         double d1 = worldborder.c();
 diff --git a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
 new file mode 100644
+index 0000000000000000000000000000000000000000..d4f419b9dd8c3a85c0630b5cc68952acf652658e
 --- /dev/null
 +++ b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
 @@ -0,0 +1,157 @@

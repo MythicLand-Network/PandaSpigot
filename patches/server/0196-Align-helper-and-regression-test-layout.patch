@@ -1,0 +1,316 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Fri, 4 Dec 2026 10:54:32 +0800
+Subject: [PATCH] Align helper and regression test layout
+
+
+diff --git a/src/main/java/net/minecraft/server/EquipmentTagMap.java b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+index 12df0e403fbbe9389b4a95818c1c8aa8d8b4d497..91cbed634cc41c4ca722780da726d84cd00d62a9 100644
+--- a/src/main/java/net/minecraft/server/EquipmentTagMap.java
++++ b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+@@ -74,13 +74,29 @@ final class EquipmentTagMap extends AbstractMap<String, NBTBase> {
+         }
+     }
+ 
+-    @Override public int size() { return this.editable != null ? this.editable.size() : this.keys.length; }
+-    @Override public Set<Entry<String, NBTBase>> entrySet() { return this.mutableMap().entrySet(); }
+-    @Override public NBTBase put(String key, NBTBase value) { return this.mutableMap().put(key, value); }
+-    @Override public NBTBase remove(Object key) { return this.mutableMap().remove(key); }
+-    @Override public void clear() { this.mutableMap().clear(); }
++    @Override
++    public int size() {
++        return this.editable != null ? this.editable.size() : this.keys.length;
++    }
++    @Override
++    public Set<Entry<String, NBTBase>> entrySet() {
++        return this.mutableMap().entrySet();
++    }
++    @Override
++    public NBTBase put(String key, NBTBase value) {
++        return this.mutableMap().put(key, value);
++    }
++    @Override
++    public NBTBase remove(Object key) {
++        return this.mutableMap().remove(key);
++    }
++    @Override
++    public void clear() {
++        this.mutableMap().clear();
++    }
+ 
+-    @Override public NBTBase get(Object key) {
++    @Override
++    public NBTBase get(Object key) {
+         if (this.editable != null || this.keys.length > 16) return this.mutableMap().get(key);
+         for (int i = 0; i < this.keys.length; i++) {
+             if (Objects.equals(this.keys[i], key)) return this.values[i];
+@@ -88,7 +104,8 @@ final class EquipmentTagMap extends AbstractMap<String, NBTBase> {
+         return null;
+     }
+ 
+-    @Override public boolean containsKey(Object key) {
++    @Override
++    public boolean containsKey(Object key) {
+         if (this.editable != null || this.keys.length > 16) return this.mutableMap().containsKey(key);
+         for (String candidate : this.keys) if (Objects.equals(candidate, key)) return true;
+         return false;
+diff --git a/src/main/java/net/minecraft/server/PendingChunkList.java b/src/main/java/net/minecraft/server/PendingChunkList.java
+index ad45725e0a9afc64e9d818915718588eb58fc22b..e3502a557c6368d49cdbd386efa0c50e236bc5e0 100644
+--- a/src/main/java/net/minecraft/server/PendingChunkList.java
++++ b/src/main/java/net/minecraft/server/PendingChunkList.java
+@@ -12,43 +12,58 @@ final class PendingChunkList extends AbstractList<ChunkCoordIntPair> implements
+     private final ArrayList<ChunkCoordIntPair> entries = new ArrayList<>();
+     private final Multiset<ChunkCoordIntPair> membership = HashMultiset.create();
+ 
+-    @Override public ChunkCoordIntPair get(int index) { return entries.get(index); }
+-    @Override public int size() { return entries.size(); }
+-    @Override public boolean contains(Object value) { return membership.contains(value); }
++    @Override
++    public ChunkCoordIntPair get(int index) {
++        return entries.get(index);
++    }
++    @Override
++    public int size() {
++        return entries.size();
++    }
++    @Override
++    public boolean contains(Object value) {
++        return membership.contains(value);
++    }
+ 
+-    @Override public void add(int index, ChunkCoordIntPair value) {
++    @Override
++    public void add(int index, ChunkCoordIntPair value) {
+         entries.add(index, value);
+         membership.add(value);
+         modCount++;
+     }
+ 
+-    @Override public ChunkCoordIntPair set(int index, ChunkCoordIntPair value) {
++    @Override
++    public ChunkCoordIntPair set(int index, ChunkCoordIntPair value) {
+         ChunkCoordIntPair old = entries.set(index, value);
+         membership.remove(old);
+         membership.add(value);
+         return old;
+     }
+ 
+-    @Override public ChunkCoordIntPair remove(int index) {
++    @Override
++    public ChunkCoordIntPair remove(int index) {
+         ChunkCoordIntPair old = entries.remove(index);
+         membership.remove(old);
+         modCount++;
+         return old;
+     }
+ 
+-    @Override public boolean remove(Object value) {
++    @Override
++    public boolean remove(Object value) {
+         if (!membership.contains(value)) return false;
+         remove(entries.indexOf(value));
+         return true;
+     }
+ 
+-    @Override public void clear() {
++    @Override
++    public void clear() {
+         entries.clear();
+         membership.clear();
+         modCount++;
+     }
+ 
+-    @Override public void sort(Comparator<? super ChunkCoordIntPair> comparator) {
++    @Override
++    public void sort(Comparator<? super ChunkCoordIntPair> comparator) {
+         entries.sort(comparator);
+         modCount++;
+     }
+diff --git a/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java b/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
+index 1c885d9ecc31c5892d86f97cbced35cf044e3e36..fc7032e4067938c581f59a5df83daac4958b3ef7 100644
+--- a/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
++++ b/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
+@@ -42,13 +42,16 @@ public class NetworkProtocolReadTest extends AbstractTestingBase {
+         try {
+             listener = new ServerBootstrap().group(group).channel(NioServerSocketChannel.class)
+                     .childHandler(new ChannelInitializer<SocketChannel>() {
+-                        @Override protected void initChannel(SocketChannel channel) {
++                        @Override
++                        protected void initChannel(SocketChannel channel) {
+                             channel.pipeline().addLast(new SimpleChannelInboundHandler<ByteBuf>() {
+-                                @Override public void channelActive(ChannelHandlerContext context) throws Exception {
++                                @Override
++                                public void channelActive(ChannelHandlerContext context) throws Exception {
+                                     connection.complete(context.channel());
+                                     context.fireChannelActive();
+                                 }
+-                                @Override protected void channelRead0(ChannelHandlerContext context, ByteBuf message) {
++                                @Override
++                                protected void channelRead0(ChannelHandlerContext context, ByteBuf message) {
+                                     received.complete((int) message.readUnsignedByte());
+                                 }
+                             });
+diff --git a/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
+index 0db1edff8c651bd2b339980db9efdbe4ea79d0ca..bd7458355615f882bc15e9d7da7b6ef74f6f2481 100644
+--- a/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
++++ b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
+@@ -75,27 +75,53 @@ public class PlayerEffectTrackingTest extends AbstractTestingBase {
+     private static class TestPlayer extends EntityPlayer {
+         private TestTracker tracker;
+         private boolean spectator, clientless, invisible;
+-        private TestPlayer() { super(null, null, null, null); }
+-        @Override public boolean isSpectator() { return this.spectator; }
+-        @Override public boolean isClientlessPlayer() { return this.clientless; }
+-        @Override public void setInvisible(boolean invisible) { this.invisible = invisible; }
++        private TestPlayer() {
++            super(null, null, null, null);
++        }
++        @Override
++        public boolean isSpectator() {
++            return this.spectator;
++        }
++        @Override
++        public boolean isClientlessPlayer() {
++            return this.clientless;
++        }
++        @Override
++        public void setInvisible(boolean invisible) {
++            this.invisible = invisible;
++        }
+     }
+ 
+     private static class TestWorld extends WorldServer {
+         private TestTracker tracker;
+-        private TestWorld() { super(null, null, null, 0, null, null, null); }
+-        @Override public EntityTracker getTracker() { return this.tracker; }
++        private TestWorld() {
++            super(null, null, null, 0, null, null, null);
++        }
++        @Override
++        public EntityTracker getTracker() {
++            return this.tracker;
++        }
+     }
+ 
+     private static class TestTracker extends EntityTracker {
+         private int refreshes;
+-        private TestTracker() { super(null); }
+-        @Override public void a(EntityPlayer player) { this.refreshes++; }
++        private TestTracker() {
++            super(null);
++        }
++        @Override
++        public void a(EntityPlayer player) {
++            this.refreshes++;
++        }
+     }
+ 
+     private static class TestConnection extends PlayerConnection {
+         private int packets;
+-        private TestConnection() { super(null, null, null); }
+-        @Override public void sendPacket(Packet packet) { this.packets++; }
++        private TestConnection() {
++            super(null, null, null);
++        }
++        @Override
++        public void sendPacket(Packet packet) {
++            this.packets++;
++        }
+     }
+ }
+diff --git a/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+index 95d7503f07a488ca5183eed5183d1daa884f7ef3..dad8fd667a722c1d7aa41383cbc3faef30aa777f 100644
+--- a/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
++++ b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+@@ -144,8 +144,11 @@ public class PlayerGameModeUpdatesTest extends AbstractTestingBase {
+     }
+ 
+     private static class TestList extends PlayerList {
+-        private TestList() { super(null); }
+-        @Override public EntityPlayer a(UUID id) {
++        private TestList() {
++            super(null);
++        }
++        @Override
++        public EntityPlayer a(UUID id) {
+             for (EntityPlayer player : this.players) if (player.getUniqueID().equals(id)) return player;
+             return null;
+         }
+@@ -154,31 +157,64 @@ public class PlayerGameModeUpdatesTest extends AbstractTestingBase {
+     private static class TestPlayer extends EntityPlayer {
+         private GameProfile profile;
+         private TestCraftPlayer craft;
+-        private TestPlayer() { super(null, null, null, null); }
+-        @Override public GameProfile getProfile() { return this.profile; }
+-        @Override public UUID getUniqueID() { return this.profile.getId(); }
+-        @Override public CraftPlayer getBukkitEntity() { return this.craft; }
+-        private TestConnection connection() { return (TestConnection) this.playerConnection; }
+-        private void mode(WorldSettings.EnumGamemode mode) { ((TestInteraction) this.playerInteractManager).mode = mode; }
++        private TestPlayer() {
++            super(null, null, null, null);
++        }
++        @Override
++        public GameProfile getProfile() {
++            return this.profile;
++        }
++        @Override
++        public UUID getUniqueID() {
++            return this.profile.getId();
++        }
++        @Override
++        public CraftPlayer getBukkitEntity() {
++            return this.craft;
++        }
++        private TestConnection connection() {
++            return (TestConnection) this.playerConnection;
++        }
++        private void mode(WorldSettings.EnumGamemode mode) {
++            ((TestInteraction) this.playerInteractManager).mode = mode;
++        }
+     }
+ 
+     private static class TestCraftPlayer extends CraftPlayer {
+         private UUID id;
+         private Set<UUID> hidden;
+-        private TestCraftPlayer() { super(null, null); }
+-        @Override public UUID getUniqueId() { return this.id; }
+-        @Override public boolean canSee(Player other) { return !this.hidden.contains(other.getUniqueId()); }
++        private TestCraftPlayer() {
++            super(null, null);
++        }
++        @Override
++        public UUID getUniqueId() {
++            return this.id;
++        }
++        @Override
++        public boolean canSee(Player other) {
++            return !this.hidden.contains(other.getUniqueId());
++        }
+     }
+ 
+     private static class TestInteraction extends PlayerInteractManager {
+         private WorldSettings.EnumGamemode mode = WorldSettings.EnumGamemode.SURVIVAL;
+-        private TestInteraction() { super(null); }
+-        @Override public WorldSettings.EnumGamemode getGameMode() { return this.mode; }
++        private TestInteraction() {
++            super(null);
++        }
++        @Override
++        public WorldSettings.EnumGamemode getGameMode() {
++            return this.mode;
++        }
+     }
+ 
+     private static class TestConnection extends PlayerConnection {
+         private List<Packet> packets;
+-        private TestConnection() { super(null, null, null); }
+-        @Override public void sendPacket(Packet packet) { this.packets.add(packet); }
++        private TestConnection() {
++            super(null, null, null);
++        }
++        @Override
++        public void sendPacket(Packet packet) {
++            this.packets.add(packet);
++        }
+     }
+ }

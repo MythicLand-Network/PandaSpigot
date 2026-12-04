@@ -5,9 +5,10 @@ Subject: [PATCH] Refresh player tracking only on ability transitions
 
 
 diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index 2dc7011e543d9d84b29812190375f4c28c350cb4..8dc974f9cee5f4fb583f447fe0eaee95a1ead632 100644
 --- a/src/main/java/net/minecraft/server/EntityPlayer.java
 +++ b/src/main/java/net/minecraft/server/EntityPlayer.java
-@@ -1005,6 +1005,8 @@
+@@ -1005,6 +1005,8 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
          if (this.playerConnection != null) {
              this.playerConnection.sendPacket(new PacketPlayOutAbilities(this.abilities));
              this.B();
@@ -16,7 +17,7 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
          }
      }
  
-@@ -1124,7 +1126,7 @@
+@@ -1124,7 +1126,7 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
              super.B();
          }
  
@@ -27,6 +28,7 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
      public Entity C() {
 diff --git a/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
 new file mode 100644
+index 0000000000000000000000000000000000000000..0db1edff8c651bd2b339980db9efdbe4ea79d0ca
 --- /dev/null
 +++ b/src/test/java/net/minecraft/server/PlayerEffectTrackingTest.java
 @@ -0,0 +1,101 @@

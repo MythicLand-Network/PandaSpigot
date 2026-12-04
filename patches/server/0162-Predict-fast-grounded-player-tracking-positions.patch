@@ -1,12 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: MythicLand <mythicland@users.noreply.github.com>
-Date: Sun, 08 Nov 2026 20:52:44 +0800
+Date: Sun, 8 Nov 2026 20:52:44 +0800
 Subject: [PATCH] Predict fast grounded player tracking positions
 
 Reduce visible approach lag with a bounded lead in regular position
 updates. Keep movement and combat authoritative on the server, and clear
 the lead across discontinuities and blocked paths.
-
 
 diff --git a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotWorldConfig.java b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotWorldConfig.java
 index f8a434abfe92d31e390b70788805128fd1769a9f..3dde5577a1fb642b56484cd7c07f15a6e5d82a38 100644

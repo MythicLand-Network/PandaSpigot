@@ -1,27 +1,12 @@
-From 988c9505033ade6842fb71eae7050cca6883395a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
 Date: Fri, 23 Oct 2026 12:46:59 +0800
 Subject: [PATCH] Smooth chunk traffic and remove duplicate spawn metadata
 
----
- .../hpfxd/pandaspigot/ChunkSendBudget.java    |  25 +++
- .../pandaspigot/config/PandaSpigotConfig.java |   7 +-
- .../net/minecraft/server/EntityPlayer.java    |  14 +-
- .../minecraft/server/EntityTrackerEntry.java  |   3 +-
- .../net/minecraft/server/NetworkManager.java  |   9 +
- .../server/PacketPlayOutMapChunk.java         |  10 +
- .../net/minecraft/server/PlayerChunkMap.java  |  19 ++
- .../server/PlayerChunkSendQueue.java          |  29 ++-
- .../pandaspigot/ChunkSendBudgetTest.java      |  50 +++++
- .../minecraft/server/ChunkNetworkTest.java    | 171 ++++++++++++++++++
- 10 files changed, 323 insertions(+), 14 deletions(-)
- create mode 100644 src/main/java/com/hpfxd/pandaspigot/ChunkSendBudget.java
- create mode 100644 src/test/java/com/hpfxd/pandaspigot/ChunkSendBudgetTest.java
- create mode 100644 src/test/java/net/minecraft/server/ChunkNetworkTest.java
 
 diff --git a/src/main/java/com/hpfxd/pandaspigot/ChunkSendBudget.java b/src/main/java/com/hpfxd/pandaspigot/ChunkSendBudget.java
 new file mode 100644
-index 000000000..1cd31fa5ded81e22c5f7bd15daca83b9d0cd7116
+index 0000000000000000000000000000000000000000..1cd31fa5ded81e22c5f7bd15daca83b9d0cd7116
 --- /dev/null
 +++ b/src/main/java/com/hpfxd/pandaspigot/ChunkSendBudget.java
 @@ -0,0 +1,25 @@
@@ -51,7 +36,7 @@ index 000000000..1cd31fa5ded81e22c5f7bd15daca83b9d0cd7116
 +    }
 +}
 diff --git a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
-index 337692c6f..d015c7930 100644
+index 337692c6fbca7dd8f424688e649fc05858ef50bb..d015c793092618cd6a260887b042e574827e2767 100644
 --- a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
 +++ b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
 @@ -57,8 +57,9 @@ public class PandaSpigotConfig {
@@ -75,7 +60,7 @@ index 337692c6f..d015c7930 100644
      // PandaSpigot end
  }
 diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
-index b97b2bca5..881bca0ad 100644
+index b97b2bca5644fe7987b68d6adf9e785ce383c430..881bca0adec9a328d114398622f2ad9b94569c85 100644
 --- a/src/main/java/net/minecraft/server/EntityPlayer.java
 +++ b/src/main/java/net/minecraft/server/EntityPlayer.java
 @@ -262,23 +262,29 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
@@ -113,7 +98,7 @@ index b97b2bca5..881bca0ad 100644
                      }
                  }
 diff --git a/src/main/java/net/minecraft/server/EntityTrackerEntry.java b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
-index 848e6435a..05864b7e9 100644
+index 848e6435a5e539c2b701c5c2982d45d26b0a1ee3..05864b7e90f7587ab27b2267a03bdadb472cb56c 100644
 --- a/src/main/java/net/minecraft/server/EntityTrackerEntry.java
 +++ b/src/main/java/net/minecraft/server/EntityTrackerEntry.java
 @@ -352,7 +352,8 @@ public class EntityTrackerEntry {
@@ -127,7 +112,7 @@ index 848e6435a..05864b7e9 100644
                      }
  
 diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
-index b90ae6169..a9ab6d65a 100644
+index b90ae6169e04c49236f1eac6052b78368301cf05..a9ab6d65ab160f4d62f79a7f03d57db85bb7f631 100644
 --- a/src/main/java/net/minecraft/server/NetworkManager.java
 +++ b/src/main/java/net/minecraft/server/NetworkManager.java
 @@ -140,6 +140,15 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
@@ -147,7 +132,7 @@ index b90ae6169..a9ab6d65a 100644
          super.channelActive(channelhandlercontext);
          this.channel = channelhandlercontext.channel();
 diff --git a/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java b/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
-index a0021fb96..9f4e24fd3 100644
+index a0021fb96bac484f69e9d7c5c935c034d56358f9..9f4e24fd3358da1d9a38d467ceba06a78c701b7a 100644
 --- a/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
 +++ b/src/main/java/net/minecraft/server/PacketPlayOutMapChunk.java
 @@ -52,6 +52,16 @@ public class PacketPlayOutMapChunk implements Packet<PacketListenerPlayOut> {
@@ -168,7 +153,7 @@ index a0021fb96..9f4e24fd3 100644
          ChunkSection[] achunksection = chunk.getSections();
          PacketPlayOutMapChunk.ChunkMap packetplayoutmapchunk_chunkmap = new PacketPlayOutMapChunk.ChunkMap();
 diff --git a/src/main/java/net/minecraft/server/PlayerChunkMap.java b/src/main/java/net/minecraft/server/PlayerChunkMap.java
-index 1700297d1..cab6d3912 100644
+index 1700297d1b166fc62cc46030f2a6756c7b0c8f76..cab6d3912e47d8b3592a1fde65242bbfd208d33c 100644
 --- a/src/main/java/net/minecraft/server/PlayerChunkMap.java
 +++ b/src/main/java/net/minecraft/server/PlayerChunkMap.java
 @@ -317,6 +317,25 @@ public class PlayerChunkMap {
@@ -198,7 +183,7 @@ index 1700297d1..cab6d3912 100644
          i = MathHelper.clamp(i, 3, 32);
          if (i != this.g) {
 diff --git a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
-index 38833121d..0a3c5eaa5 100644
+index 38833121dff495fcab626b273f94a08ecaec35fa..0a3c5eaa550815f67ef3ac74273c9aa6d71a3405 100644
 --- a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
 +++ b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
 @@ -1,9 +1,11 @@
@@ -263,7 +248,7 @@ index 38833121d..0a3c5eaa5 100644
      }
 diff --git a/src/test/java/com/hpfxd/pandaspigot/ChunkSendBudgetTest.java b/src/test/java/com/hpfxd/pandaspigot/ChunkSendBudgetTest.java
 new file mode 100644
-index 000000000..960fe4c03a89f7951882fe39464d26474a3009d3
+index 0000000000000000000000000000000000000000..960fe4c03a89f7951882fe39464d26474a3009d3
 --- /dev/null
 +++ b/src/test/java/com/hpfxd/pandaspigot/ChunkSendBudgetTest.java
 @@ -0,0 +1,51 @@
@@ -320,7 +305,7 @@ index 000000000..960fe4c03a89f7951882fe39464d26474a3009d3
 +}
 diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
 new file mode 100644
-index 000000000..32cfebbcce237ce5eebe4f1310d51bc08b358467
+index 0000000000000000000000000000000000000000..32cfebbcce237ce5eebe4f1310d51bc08b358467
 --- /dev/null
 +++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
 @@ -0,0 +1,176 @@

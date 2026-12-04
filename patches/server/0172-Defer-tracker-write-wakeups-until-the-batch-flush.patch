@@ -3,8 +3,9 @@ From: Local Performance <local@localhost>
 Date: Sat, 21 Nov 2026 17:00:00 +0800
 Subject: [PATCH] Defer tracker write wakeups until the batch flush
 
+
 diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
-index 9f509d01b..245a09a8f 100644
+index 9f509d01be127033a9c867defe299b548d3da143..245a09a8fd9e9c6fdfe825004f4da1d0350113b1 100644
 --- a/src/main/java/net/minecraft/server/NetworkManager.java
 +++ b/src/main/java/net/minecraft/server/NetworkManager.java
 @@ -8,6 +8,7 @@ import io.netty.channel.Channel;
@@ -127,7 +128,7 @@ index 9f509d01b..245a09a8f 100644
                  // PandaSpigot end
              }
 diff --git a/src/test/java/net/minecraft/server/NetworkFlushTest.java b/src/test/java/net/minecraft/server/NetworkFlushTest.java
-index 67c856a7c..ffd3f3382 100644
+index 67c856a7cf1dcc94d0c59b3f1954038f411bbb6d..ffd3f338204428e37c26c332d226494d6f48c7ac 100644
 --- a/src/test/java/net/minecraft/server/NetworkFlushTest.java
 +++ b/src/test/java/net/minecraft/server/NetworkFlushTest.java
 @@ -8,6 +8,10 @@ import io.netty.channel.DefaultEventLoop;

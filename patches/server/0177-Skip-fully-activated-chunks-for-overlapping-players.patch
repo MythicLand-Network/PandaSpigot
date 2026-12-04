@@ -3,10 +3,12 @@ From: Local Performance <local@localhost>
 Date: Mon, 23 Nov 2026 19:15:00 +0800
 Subject: [PATCH] Skip fully activated chunks for overlapping players
 
+
 diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org/spigotmc/ActivationRange.java
+index 90b7238567952a7ee365f9c1fef3d9a5e10e7a80..671125e813a032353b87ab4ae6e513a3c152a7d7 100644
 --- a/src/main/java/org/spigotmc/ActivationRange.java
 +++ b/src/main/java/org/spigotmc/ActivationRange.java
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,8 @@ package org.spigotmc;
  
  import java.util.ArrayList;
  import java.util.List;
@@ -15,7 +17,7 @@ diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org
  import java.util.Set;
  import net.minecraft.server.AxisAlignedBB;
  import net.minecraft.server.Chunk;
-@@ -110,6 +112,10 @@
+@@ -110,6 +112,10 @@ public class ActivationRange
          maxRange = Math.max( maxRange, miscActivationRange );
          maxRange = Math.min( ( world.spigotConfig.viewDistance << 4 ) - 8, maxRange );
  
@@ -26,7 +28,7 @@ diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org
          for ( Entity player : (List<Entity>) (List) world.players )
          {
  
-@@ -132,7 +138,13 @@
+@@ -132,7 +138,13 @@ public class ActivationRange
                      Chunk chunk = world.getChunkIfLoaded( i1, j1 );
                      if ( chunk != null )
                      {
@@ -41,14 +43,13 @@ diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org
                      // PandaSpigot end
                      }
                  }
-@@ -146,10 +158,12 @@
+@@ -146,10 +158,12 @@ public class ActivationRange
       *
       * @param chunk
       */
 -    private static void activateChunkEntities(Chunk chunk)
--    {
 +    private static boolean activateChunkEntities(Chunk chunk)
-+    {
+     {
 +        boolean fullyActive = true; // PandaSpigot
          for ( List<Entity> slice : chunk.entitySlices )
          {
@@ -56,12 +57,16 @@ diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org
              for ( Entity entity : slice )
              {
                  if ( MinecraftServer.currentTick > entity.activatedTick )
-@@ -159,30 +173,21 @@
+@@ -159,30 +173,21 @@ public class ActivationRange
                          entity.activatedTick = MinecraftServer.currentTick;
                          continue;
                      }
 -                    switch ( entity.activationType )
--                    {
++                    // PandaSpigot start - Leave a partial chunk eligible for the next player's bounds.
++                    AxisAlignedBB range = entity.activationType == 1 ? monsterBB
++                            : entity.activationType == 2 ? animalBB : miscBB;
++                    if ( range.b( entity.getBoundingBox() ) )
+                     {
 -                        case 1:
 -                            if ( monsterBB.b( entity.getBoundingBox() ) )
 -                            {
@@ -80,29 +85,22 @@ diff --git a/src/main/java/org/spigotmc/ActivationRange.java b/src/main/java/org
 -                            {
 -                                entity.activatedTick = MinecraftServer.currentTick;
 -                            }
-+                    // PandaSpigot start - Leave a partial chunk eligible for the next player's bounds.
-+                    AxisAlignedBB range = entity.activationType == 1 ? monsterBB
-+                            : entity.activationType == 2 ? animalBB : miscBB;
-+                    if ( range.b( entity.getBoundingBox() ) )
-+                    {
 +                        entity.activatedTick = MinecraftServer.currentTick;
 +                    } else
 +                    {
 +                        fullyActive = false;
                      }
--                }
--            }
--        }
 +                    // PandaSpigot end
-+                }
-+            }
-+        }
+                 }
+             }
+         }
 +        return fullyActive; // PandaSpigot
      }
  
      /**
 diff --git a/src/test/java/org/spigotmc/ActivationRangeTest.java b/src/test/java/org/spigotmc/ActivationRangeTest.java
 new file mode 100644
+index 0000000000000000000000000000000000000000..07d2eee03fd325025da8d2f61eecefaecc545ab1
 --- /dev/null
 +++ b/src/test/java/org/spigotmc/ActivationRangeTest.java
 @@ -0,0 +1,38 @@

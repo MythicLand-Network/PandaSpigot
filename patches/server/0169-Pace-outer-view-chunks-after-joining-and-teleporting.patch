@@ -3,10 +3,12 @@ From: Local Performance <local@localhost>
 Date: Sat, 14 Nov 2026 14:00:00 +0800
 Subject: [PATCH] Pace outer view chunks after joining and teleporting
 
+
 diff --git a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
+index 29ccffd08591bee2fc9905abfc6816fb55b95199..cd7aa50fb7e35c63ed4214c85923678d11425876 100644
 --- a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
 +++ b/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java
-@@ -159,5 +159,7 @@
+@@ -159,5 +159,7 @@ public class PandaSpigotConfig {
      public int chunkUnloadMaxChunksPerTick = 100;
      public double chunkUnloadMaxMillisPerTick = 2.0;
      public int chunkSendMaxPendingBytes = 65536;
@@ -15,9 +17,10 @@ diff --git a/src/main/java/com/hpfxd/pandaspigot/config/PandaSpigotConfig.java b
      // PandaSpigot end
  }
 diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index 8d6aab9dec98015f2fca2a6c7027f6649a6681d5..5eed676b22fcf055106e6570b7dc1a28c9070cfa 100644
 --- a/src/main/java/net/minecraft/server/EntityPlayer.java
 +++ b/src/main/java/net/minecraft/server/EntityPlayer.java
-@@ -36,6 +36,8 @@
+@@ -36,6 +36,8 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
      public double d;
      public double e;
      public final List<ChunkCoordIntPair> chunkCoordIntPairQueue = Lists.newLinkedList();
@@ -26,9 +29,9 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
      public final java.util.Deque<Integer> removeQueue = new java.util.ArrayDeque<>(); // PandaSpigot
      private final ServerStatisticManager bK;
      private float bL = Float.MIN_VALUE;
-@@ -262,11 +264,12 @@
+@@ -262,11 +264,12 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
      }
-
+ 
      // PandaSpigot start - Preserve chunk events, packets, tile entities and tracker order
 -    int sendQueuedChunks() {
 -        ArrayList arraylist = Lists.newArrayList();
@@ -41,8 +44,8 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
 +        ArrayList arraylist = Lists.newArrayList();
          Iterator iterator1 = (prioritizeNearby ? nearby : this.chunkCoordIntPairQueue).iterator();
          ArrayList arraylist1 = Lists.newArrayList();
-
-@@ -314,7 +317,7 @@
+ 
+@@ -314,7 +317,7 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
                  this.u().getTracker().a(this, chunk);
              }
          }
@@ -50,14 +53,15 @@ diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/jav
 +        return prioritizeNearby ? 0 : arraylist.size(); // PandaSpigot - Only outer chunks consume the shared budget
      }
      // PandaSpigot end
-
+ 
 diff --git a/src/main/java/net/minecraft/server/MinecraftServer.java b/src/main/java/net/minecraft/server/MinecraftServer.java
+index 97c80b919503d9c038fb8c4d76a6166686beda96..4981e74e7f416cb5461e7b9f460e719711b8e341 100644
 --- a/src/main/java/net/minecraft/server/MinecraftServer.java
 +++ b/src/main/java/net/minecraft/server/MinecraftServer.java
-@@ -1666,6 +1666,10 @@
+@@ -1666,6 +1666,10 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
          this.chunkSendQueue.add(player); // PandaSpigot
      }
-
+ 
 +    public void paceOuterPlayerChunks(EntityPlayer player) {
 +        this.chunkSendQueue.startOuterPacing(player); // PandaSpigot
 +    }
@@ -66,27 +70,29 @@ diff --git a/src/main/java/net/minecraft/server/MinecraftServer.java b/src/main/
          return false;
      }
 diff --git a/src/main/java/net/minecraft/server/PlayerChunkMap.java b/src/main/java/net/minecraft/server/PlayerChunkMap.java
+index 16ba129eb94413da8f264fbe6756cbb5673c22ad..51323a868cb85858e702bcd3d9a6566dbefe6fce 100644
 --- a/src/main/java/net/minecraft/server/PlayerChunkMap.java
 +++ b/src/main/java/net/minecraft/server/PlayerChunkMap.java
-@@ -186,6 +186,7 @@
-
+@@ -186,6 +186,7 @@ public class PlayerChunkMap {
+ 
          this.managedPlayers.add(entityplayer);
          this.b(entityplayer);
 +        this.world.getMinecraftServer().paceOuterPlayerChunks(entityplayer); // PandaSpigot
      }
-
+ 
      public void b(EntityPlayer entityplayer) {
 diff --git a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
+index 862e53e0e98ec05c161043b36110226faa07a2d9..c12d7b7d3e7d9e34ac2b44fa2ba803b26ea86bbf 100644
 --- a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
 +++ b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
-@@ -4,26 +4,67 @@
-
+@@ -4,26 +4,67 @@ import com.hpfxd.pandaspigot.config.PandaSpigotConfig;
+ 
  import java.util.ArrayList;
  import java.util.LinkedHashMap;
 +import java.util.List;
  import java.util.Map;
  import java.util.UUID;
-
+ 
  public final class PlayerChunkSendQueue {
 +    private static final int OUTER_SEND_INTERVAL_TICKS = 3;
 +    private static final int MAX_OUTER_CHUNKS_PER_BATCH = 4;
@@ -95,11 +101,11 @@ diff --git a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java b/src/
 +
      private final Map<UUID, EntityPlayer> pending = new LinkedHashMap<>();
 +    private int nextOuterSendPhase;
-
+ 
      public void add(EntityPlayer player) {
          this.pending.put(player.getUniqueID(), player);
      }
-
+ 
 +    public void startOuterPacing(EntityPlayer player) {
 +        if (!PandaSpigotConfig.get().paceOuterChunksAfterTeleport) return;
 +        int pacingUntilTick = MinecraftServer.currentTick + OUTER_PACING_TICKS;
@@ -149,9 +155,10 @@ diff --git a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java b/src/
      }
  }
 diff --git a/src/main/java/net/minecraft/server/PlayerConnection.java b/src/main/java/net/minecraft/server/PlayerConnection.java
+index d6578a8f3bab0c2054fcfa669253bd42cb6fa8da..bbb0ebc0c11be8433cb82b9ba71420bdd1fcca3d 100644
 --- a/src/main/java/net/minecraft/server/PlayerConnection.java
 +++ b/src/main/java/net/minecraft/server/PlayerConnection.java
-@@ -600,6 +600,12 @@
+@@ -600,6 +600,12 @@ public class PlayerConnection implements PacketListenerPlayIn, IUpdatePlayerList
                  entry.resetPlayerPositionPrediction();
              }
          }
@@ -165,18 +172,19 @@ diff --git a/src/main/java/net/minecraft/server/PlayerConnection.java b/src/main
          this.player.playerConnection.sendPacket(new PacketPlayOutPosition(d0, d1, d2, f, f1, set));
      }
 diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+index 44d5bc276c909c5c3fc36f023507e4a60caa22af..7de2cf08dd73aed16d13677125f90741621e81ba 100644
 --- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
 +++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
-@@ -270,7 +270,7 @@
+@@ -270,7 +270,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          worldConfig.setAccessible(true);
          worldConfig.set(world, config);
          player.chunkCoordIntPairQueue.remove(adjacent);
 -        assertEquals(0, player.sendQueuedChunks());
 +        assertEquals(0, player.sendQueuedChunks(0));
          assertEquals(Arrays.asList(outer), player.chunkCoordIntPairQueue);
-
+ 
          set(pending, "loaded", true);
-@@ -291,7 +291,9 @@
+@@ -291,7 +291,9 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          Object previous = config.get(null);
          List<EmbeddedChannel> channels = new ArrayList<>();
          try {
@@ -187,7 +195,7 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
              DedicatedServer server = allocate(DedicatedServer.class);
              DedicatedPlayerList playerList = allocate(DedicatedPlayerList.class);
              Map<UUID, EntityPlayer> online = new HashMap<>();
-@@ -315,6 +317,7 @@
+@@ -315,6 +317,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
                  SendingPlayer player = allocate(SendingPlayer.class);
                  player.id = UUID.randomUUID();
                  player.world = world;
@@ -195,7 +203,7 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
                  List<ChunkCoordIntPair> pending = new LinkedList<>();
                  for (int x = -1; x <= 1; x++) {
                      for (int z = -1; z <= 1; z++) pending.add(new ChunkCoordIntPair(x, z));
-@@ -330,6 +333,7 @@
+@@ -330,6 +333,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
                  set(player.playerConnection, "networkManager", network);
                  players.add(player);
                  online.put(player.id, player);
@@ -203,7 +211,7 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
                  queue.add(player);
              }
              channels.get(0).unsafe().outboundBuffer().setUserDefinedWritability(1, false);
-@@ -347,9 +351,62 @@
+@@ -347,12 +351,65 @@ public class ChunkNetworkTest extends AbstractTestingBase {
              online.put(stale.id, allocate(SendingPlayer.class));
              queue.tick(server);
              assertEquals(9, stale.sent);
@@ -234,9 +242,9 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
          } finally {
              for (EmbeddedChannel channel : channels) channel.finishAndReleaseAll();
              config.set(null, previous);
-+        }
-+    }
-+
+         }
+     }
+ 
 +    @Test
 +    public void teleportPacingStaggersOuterBatchesAndReturnsToNormalAfterExpiry() throws Exception {
 +        Field configField = PandaSpigotConfig.class.getDeclaredField("config");
@@ -263,20 +271,23 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
 +        } finally {
 +            configField.set(null, previousConfig);
 +            MinecraftServer.currentTick = previousTick;
-         }
-     }
-
-@@ -434,6 +491,7 @@
++        }
++    }
++
+     @Test
+     public void queuedBytesPauseChunksBeforeHighWaterMarkWithoutBlockingCombat() throws Exception {
+         Field config = PandaSpigotConfig.class.getDeclaredField("config");
+@@ -434,6 +491,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
      private static final class SendingPlayer extends EntityPlayer {
          private UUID id;
          private int sent;
 +        private boolean nearby;
-
+ 
          private SendingPlayer() {
              super(null, null, null, null);
-@@ -445,10 +503,11 @@
+@@ -445,11 +503,12 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          }
-
+ 
          @Override
 -        int sendQueuedChunks() {
 -            int count = this.chunkCoordIntPairQueue.size();
@@ -290,3 +301,4 @@ diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test
 +            return this.nearby ? 0 : count;
          }
      }
+ 

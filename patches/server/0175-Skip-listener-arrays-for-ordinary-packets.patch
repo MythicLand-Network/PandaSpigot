@@ -3,8 +3,9 @@ From: Local Performance <local@localhost>
 Date: Sat, 21 Nov 2026 20:00:00 +0800
 Subject: [PATCH] Skip listener arrays for ordinary packets
 
+
 diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
-index dc496e26e..2ae9c45f8 100644
+index dc496e26ebf1d715225b951e41f0ea37719fb312..2ae9c45f89e0fb2c3a6168db8ae265e885c48956 100644
 --- a/src/main/java/net/minecraft/server/NetworkManager.java
 +++ b/src/main/java/net/minecraft/server/NetworkManager.java
 @@ -255,7 +255,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {

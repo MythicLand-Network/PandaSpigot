@@ -3,8 +3,9 @@ From: Local Performance <local@localhost>
 Date: Fri, 20 Nov 2026 20:49:00 +0800
 Subject: [PATCH] Skip unrelated armor stand collision candidates
 
+
 diff --git a/src/main/java/net/minecraft/server/Chunk.java b/src/main/java/net/minecraft/server/Chunk.java
-index bdbda3e61..72b6dc8bd 100644
+index bdbda3e61c86dc298862fe560942a08fdc57e3a5..72b6dc8bdbbb0353743bda2c66874f72bd9f23ca 100644
 --- a/src/main/java/net/minecraft/server/Chunk.java
 +++ b/src/main/java/net/minecraft/server/Chunk.java
 @@ -41,6 +41,7 @@ public class Chunk {
@@ -44,7 +45,7 @@ index bdbda3e61..72b6dc8bd 100644
          int j = MathHelper.floor((axisalignedbb.e + 2.0D) / 16.0D);
  
 diff --git a/src/main/java/net/minecraft/server/EntityArmorStand.java b/src/main/java/net/minecraft/server/EntityArmorStand.java
-index f8415dd40..9773d46dc 100644
+index f8415dd404e14d85290724e66abc8a1ab1db95cb..9773d46dc18d51409f4e8b33edb2b06f758f54ed 100644
 --- a/src/main/java/net/minecraft/server/EntityArmorStand.java
 +++ b/src/main/java/net/minecraft/server/EntityArmorStand.java
 @@ -1,5 +1,6 @@

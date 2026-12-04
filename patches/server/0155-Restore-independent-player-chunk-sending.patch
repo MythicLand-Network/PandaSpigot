@@ -65,7 +65,7 @@ index 881bca0adec9a328d114398622f2ad9b94569c85..81aca094cf7376772a505df7699d5aa4
 +++ b/src/main/java/net/minecraft/server/EntityPlayer.java
 @@ -262,11 +262,11 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
      }
-
+ 
      // PandaSpigot start - Preserve chunk events, packets, tile entities and tracker order
 -    int sendQueuedChunks(int maxChunks, com.hpfxd.pandaspigot.ChunkSendBudget bytes) {
 +    int sendQueuedChunks() {
@@ -76,7 +76,7 @@ index 881bca0adec9a328d114398622f2ad9b94569c85..81aca094cf7376772a505df7699d5aa4
 +        int batchSize = prioritizeNearby ? nearby.size() : this.world.spigotConfig.maxBulkChunk;
          Iterator iterator1 = (prioritizeNearby ? nearby : this.chunkCoordIntPairQueue).iterator();
          ArrayList arraylist1 = Lists.newArrayList();
-
+ 
 @@ -280,7 +280,6 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
                  if (this.world.isLoaded(new BlockPosition(chunkcoordintpair.x << 4, 0, chunkcoordintpair.z << 4))) {
                      chunk = this.world.getChunkAt(chunkcoordintpair.x, chunkcoordintpair.z);
@@ -105,7 +105,7 @@ index 9f4e24fd3358da1d9a38d467ceba06a78c701b7a..a0021fb96bac484f69e9d7c5c935c034
 @@ -52,16 +52,6 @@ public class PacketPlayOutMapChunk implements Packet<PacketListenerPlayOut> {
          return j + k + l + i1;
      }
-
+ 
 -    // PandaSpigot start - Budget full chunk payloads before queue removal
 -    static int estimatedSize(Chunk chunk) {
 -        int sections = 0;
@@ -125,26 +125,26 @@ index 0a3c5eaa550815f67ef3ac74273c9aa6d71a3405..862e53e0e98ec05c161043b36110226f
 +++ b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
 @@ -1,19 +1,14 @@
  package net.minecraft.server;
-
+ 
 -import com.hpfxd.pandaspigot.TickWorkBudget;
 -import com.hpfxd.pandaspigot.ChunkSendBudget;
  import com.hpfxd.pandaspigot.config.PandaSpigotConfig;
-
+ 
  import java.util.ArrayList;
 -import java.util.List;
  import java.util.LinkedHashMap;
  import java.util.Map;
  import java.util.UUID;
-
+ 
  public final class PlayerChunkSendQueue {
      private final Map<UUID, EntityPlayer> pending = new LinkedHashMap<>();
 -    private final TickWorkBudget budget = new TickWorkBudget();
 -    private final ChunkSendBudget bytes = new ChunkSendBudget();
-
+ 
      public void add(EntityPlayer player) {
          this.pending.put(player.getUniqueID(), player);
 @@ -21,33 +16,13 @@ public final class PlayerChunkSendQueue {
-
+ 
      public void tick(MinecraftServer server) {
          PandaSpigotConfig config = PandaSpigotConfig.get();
 -        this.budget.reset(config.chunkSendMaxChunksPerTick, (long) (config.chunkSendMaxMillisPerTick * 1_000_000L));
@@ -251,7 +251,7 @@ index d461385074b02eaeff5c7be535940013e36d70bf..bf7b3b7c718f3a3e64322ce8866d9a79
 +import java.util.Map;
 +import java.util.Queue;
  import java.util.UUID;
-
+ 
  import org.bukkit.support.AbstractTestingBase;
 @@ -77,9 +80,7 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          worldConfig.setAccessible(true);
@@ -262,11 +262,11 @@ index d461385074b02eaeff5c7be535940013e36d70bf..bf7b3b7c718f3a3e64322ce8866d9a79
 -        assertEquals(0, player.sendQueuedChunks(2, budget));
 +        assertEquals(0, player.sendQueuedChunks());
          assertEquals(Arrays.asList(outer), player.chunkCoordIntPairQueue);
-
+ 
          set(pending, "loaded", true);
 @@ -94,23 +95,72 @@ public class ChunkNetworkTest extends AbstractTestingBase {
      }
-
+ 
      @Test
 -    public void chunkEstimateTracksNonEmptySectionsAndSkyLight() throws Exception {
 -        WorldServer world = allocate(WorldServer.class);
@@ -351,7 +351,7 @@ index d461385074b02eaeff5c7be535940013e36d70bf..bf7b3b7c718f3a3e64322ce8866d9a79
 +            config.set(null, previous);
 +        }
      }
-
+ 
      @Test
 @@ -139,6 +189,13 @@ public class ChunkNetworkTest extends AbstractTestingBase {
              queued.release();
@@ -370,7 +370,7 @@ index d461385074b02eaeff5c7be535940013e36d70bf..bf7b3b7c718f3a3e64322ce8866d9a79
 @@ -184,6 +241,28 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          }
      }
-
+ 
 +    private static final class SendingPlayer extends EntityPlayer {
 +        private UUID id;
 +        private int sent;

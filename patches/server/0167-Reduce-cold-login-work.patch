@@ -3,9 +3,81 @@ From: Local Performance <local@localhost>
 Date: Mon, 9 Nov 2026 20:46:00 +0800
 Subject: [PATCH] Reduce cold login work
 
+
+diff --git a/src/main/java/net/minecraft/server/ChunkProviderServer.java b/src/main/java/net/minecraft/server/ChunkProviderServer.java
+index 484d015b1dbf6bb0b5377b4a7039d0e42e1a1df7..3e45da86736ba01e061baa859c263b5762989f01 100644
+--- a/src/main/java/net/minecraft/server/ChunkProviderServer.java
++++ b/src/main/java/net/minecraft/server/ChunkProviderServer.java
+@@ -140,6 +140,14 @@ public class ChunkProviderServer implements IChunkProvider {
+     }
+     // PandaSpigot end
+ 
++    // PlayerChunkMap has already requested this chunk and owns its completion callback.
++    public void completePlayerChunk(int x, int z) {
++        unloadQueue.remove(x, z);
++        if (getChunkIfLoaded(x, z) != null) return;
++        ChunkRegionLoader loader = this.chunkLoader instanceof ChunkRegionLoader ? (ChunkRegionLoader) this.chunkLoader : null;
++        ChunkIOExecutor.syncChunkLoad(world, loader, this, x, z);
++    }
++
+     public Chunk getChunkAt(int i, int j, Runnable runnable) {
+         unloadQueue.remove(i, j);
+         Chunk chunk = chunks.get(LongHash.toLong(i, j));
+diff --git a/src/main/java/net/minecraft/server/EntityLiving.java b/src/main/java/net/minecraft/server/EntityLiving.java
+index b8a98fddb57c8b870c635de2f3530a6d74d9822b..3539e7c87cc9fefc2f5762c39083defbd1d35e33 100644
+--- a/src/main/java/net/minecraft/server/EntityLiving.java
++++ b/src/main/java/net/minecraft/server/EntityLiving.java
+@@ -3,7 +3,6 @@ package net.minecraft.server;
+ import com.hpfxd.pandaspigot.diagnostics.CombatTrace;
+ 
+ import com.google.common.base.Predicate;
+-import com.google.common.base.Predicates;
+ import com.google.common.collect.Maps;
+ import java.util.Collection;
+ import java.util.Iterator;
+@@ -34,6 +33,7 @@ import org.spigotmc.event.entity.EntityDismountEvent;
+ 
+ public abstract class EntityLiving extends Entity {
+ 
++    private static final Predicate<Entity> COLLIDABLE = entity -> IEntitySelector.d.apply(entity) && entity.ae();
+     private static final UUID a = UUID.fromString("662A6B8D-DA3E-4C1C-8813-96EA6097278D");
+     private static final AttributeModifier b = (new AttributeModifier(EntityLiving.a, "Sprinting speed boost", 0.30000001192092896D, 2)).a(false);
+     private AttributeMapBase c;
+@@ -1709,15 +1709,7 @@ public abstract class EntityLiving extends Entity {
+     protected void doTick() {}
+ 
+     protected void bL() {
+-        List list = this.world.a((Entity) this, this.getBoundingBox().grow(0.20000000298023224D, 0.0D, 0.20000000298023224D), Predicates.and(IEntitySelector.d, new Predicate() {
+-            public boolean a(Entity entity) {
+-                return entity.ae();
+-            }
+-
+-            public boolean apply(Object object) {
+-                return this.a((Entity) object);
+-            }
+-        }));
++        List list = this.world.a((Entity) this, this.getBoundingBox().grow(0.20000000298023224D, 0.0D, 0.20000000298023224D), COLLIDABLE);
+ 
+         if (this.ad() && !list.isEmpty()) { // Spigot: Add this.ad() condition
+             numCollisions -= world.spigotConfig.maxCollisionsPerEntity; // Spigot
+diff --git a/src/main/java/net/minecraft/server/PlayerList.java b/src/main/java/net/minecraft/server/PlayerList.java
+index b5b544cfb2de7c89e60430b6fc779abcd1467614..fd849bdf773b649002087487f3eb250a8026b9cc 100644
+--- a/src/main/java/net/minecraft/server/PlayerList.java
++++ b/src/main/java/net/minecraft/server/PlayerList.java
+@@ -247,7 +247,7 @@ public abstract class PlayerList {
+         }
+ 
+         worldserver1.getPlayerChunkMap().addPlayer(entityplayer);
+-        worldserver1.chunkProviderServer.getChunkAt((int) entityplayer.locX >> 4, (int) entityplayer.locZ >> 4);
++        worldserver1.chunkProviderServer.completePlayerChunk((int) entityplayer.locX >> 4, (int) entityplayer.locZ >> 4);
+     }
+ 
+     public int d() {
+diff --git a/src/main/java/net/minecraft/server/StatisticManager.java b/src/main/java/net/minecraft/server/StatisticManager.java
+index 5d6c3deac0d16d522ac3ef793a3fea3d74f05e68..eb3526140ce4e42cacf1b843c4b902a766e977b3 100644
 --- a/src/main/java/net/minecraft/server/StatisticManager.java
 +++ b/src/main/java/net/minecraft/server/StatisticManager.java
-@@ -2,6 +2,8 @@
+@@ -2,6 +2,8 @@ package net.minecraft.server;
  
  import com.google.common.collect.Maps;
  import java.util.Map;
@@ -14,7 +86,7 @@ Subject: [PATCH] Reduce cold login work
  
  public class StatisticManager {
  
-@@ -20,9 +22,14 @@
+@@ -20,9 +22,14 @@ public class StatisticManager {
      public void b(EntityHuman entityhuman, Statistic statistic, int i) {
          if (!statistic.d() || this.b((Achievement) statistic)) {
              // CraftBukkit start - fire Statistic events
@@ -32,77 +104,14 @@ Subject: [PATCH] Reduce cold login work
              }
              // CraftBukkit end
              this.setStatistic(entityhuman, statistic, this.getStatisticValue(statistic) + i);
---- a/src/main/java/net/minecraft/server/EntityLiving.java
-+++ b/src/main/java/net/minecraft/server/EntityLiving.java
-@@ -3,7 +3,6 @@
- import com.hpfxd.pandaspigot.diagnostics.CombatTrace;
- 
- import com.google.common.base.Predicate;
--import com.google.common.base.Predicates;
- import com.google.common.collect.Maps;
- import java.util.Collection;
- import java.util.Iterator;
-@@ -34,6 +33,7 @@
- 
- public abstract class EntityLiving extends Entity {
- 
-+    private static final Predicate<Entity> COLLIDABLE = entity -> IEntitySelector.d.apply(entity) && entity.ae();
-     private static final UUID a = UUID.fromString("662A6B8D-DA3E-4C1C-8813-96EA6097278D");
-     private static final AttributeModifier b = (new AttributeModifier(EntityLiving.a, "Sprinting speed boost", 0.30000001192092896D, 2)).a(false);
-     private AttributeMapBase c;
-@@ -1709,15 +1709,7 @@
-     protected void doTick() {}
- 
-     protected void bL() {
--        List list = this.world.a((Entity) this, this.getBoundingBox().grow(0.20000000298023224D, 0.0D, 0.20000000298023224D), Predicates.and(IEntitySelector.d, new Predicate() {
--            public boolean a(Entity entity) {
--                return entity.ae();
--            }
--
--            public boolean apply(Object object) {
--                return this.a((Entity) object);
--            }
--        }));
-+        List list = this.world.a((Entity) this, this.getBoundingBox().grow(0.20000000298023224D, 0.0D, 0.20000000298023224D), COLLIDABLE);
- 
-         if (this.ad() && !list.isEmpty()) { // Spigot: Add this.ad() condition
-             numCollisions -= world.spigotConfig.maxCollisionsPerEntity; // Spigot
---- a/src/main/java/net/minecraft/server/ChunkProviderServer.java
-+++ b/src/main/java/net/minecraft/server/ChunkProviderServer.java
-@@ -140,6 +140,14 @@
-     }
-     // PandaSpigot end
- 
-+    // PlayerChunkMap has already requested this chunk and owns its completion callback.
-+    public void completePlayerChunk(int x, int z) {
-+        unloadQueue.remove(x, z);
-+        if (getChunkIfLoaded(x, z) != null) return;
-+        ChunkRegionLoader loader = this.chunkLoader instanceof ChunkRegionLoader ? (ChunkRegionLoader) this.chunkLoader : null;
-+        ChunkIOExecutor.syncChunkLoad(world, loader, this, x, z);
-+    }
-+
-     public Chunk getChunkAt(int i, int j, Runnable runnable) {
-         unloadQueue.remove(i, j);
-         Chunk chunk = chunks.get(LongHash.toLong(i, j));
---- a/src/main/java/net/minecraft/server/PlayerList.java
-+++ b/src/main/java/net/minecraft/server/PlayerList.java
-@@ -247,7 +247,7 @@
-         }
- 
-         worldserver1.getPlayerChunkMap().addPlayer(entityplayer);
--        worldserver1.chunkProviderServer.getChunkAt((int) entityplayer.locX >> 4, (int) entityplayer.locZ >> 4);
-+        worldserver1.chunkProviderServer.completePlayerChunk((int) entityplayer.locX >> 4, (int) entityplayer.locZ >> 4);
-     }
- 
-     public int d() {
+diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+index 46b62b4175427583f46b2e36e46c17ee3c02d15b..44d5bc276c909c5c3fc36f023507e4a60caa22af 100644
 --- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
 +++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
-@@ -186,6 +186,32 @@
-         } finally {
-             configField.set(null, previous);
+@@ -188,6 +188,32 @@ public class ChunkNetworkTest extends AbstractTestingBase {
          }
-+    }
-+
+     }
+ 
 +    @Test
 +    public void loginCompletesTheWatchedCenterWithoutProbingDiskAgain() throws Exception {
 +        WorldServer world = allocate(WorldServer.class);
@@ -127,6 +136,8 @@ Subject: [PATCH] Reduce cold login work
 +        assertNotNull(provider.getChunkIfLoaded(-1, 0));
 +        provider.completePlayerChunk(-1, 0);
 +        assertEquals(Arrays.asList("generate", "notify"), events);
-     }
- 
++    }
++
      @Test
+     public void tickSelectionPreservesStrictRangeAndPredicateOrder() throws Exception {
+         PlayerChunkMap.PlayerChunk chunk = allocate(PlayerChunkMap.PlayerChunk.class);

@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Tue, 1 Dec 2026 18:00:00 +0800
+Subject: [PATCH] Batch scheduler packet flushes within the current tick
+
+
+diff --git a/src/main/java/net/minecraft/server/MinecraftServer.java b/src/main/java/net/minecraft/server/MinecraftServer.java
+index e79ed35faaabaa3730a1a1646cc147355e82bc7a..a3d5c1dc7c26a49668b7dfd0dee56a402ebed83c 100644
+--- a/src/main/java/net/minecraft/server/MinecraftServer.java
++++ b/src/main/java/net/minecraft/server/MinecraftServer.java
+@@ -989,7 +989,21 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+ 
+         SpigotTimings.bukkitSchedulerTimer.startTiming(); // Spigot
+         // CraftBukkit start
+-        this.server.getScheduler().mainThreadHeartbeat(this.ticks);
++        // PandaSpigot start - Plugin-driven entities send their packets during the scheduler phase.
++        List<NetworkManager> schedulerFlushes = new ArrayList<>();
++        for (EntityPlayer player : this.getPlayerList().players) {
++            if (player.playerConnection == null) continue;
++            NetworkManager network = player.playerConnection.networkManager;
++            if (network.beginChunkFlushBatch()) schedulerFlushes.add(network);
++        }
++        try {
++            this.server.getScheduler().mainThreadHeartbeat(this.ticks);
++        } finally {
++            for (NetworkManager network : schedulerFlushes) {
++                network.enableAutomaticFlush();
++            }
++        }
++        // PandaSpigot end
+         SpigotTimings.bukkitSchedulerTimer.stopTiming(); // Spigot
+ 
+         // Run tasks that are waiting on processing
+diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
+index 721d3f056cee80b6ceefa218d6df1670fb04a5d0..1d6747499b4a54082a23b5ad7e9f8a0b851c9a03 100644
+--- a/src/main/java/net/minecraft/server/NetworkManager.java
++++ b/src/main/java/net/minecraft/server/NetworkManager.java
+@@ -325,7 +325,8 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+     private void writePacket(final Packet packet, final GenericFutureListener<? extends Future<? super Void>>[] agenericfuturelistener, Boolean flushConditional) {
+         this.packetWrites.getAndIncrement(); // Count the write before inspecting the batch.
+         Thread batchOwner = this.flushBatchOwner;
+-        boolean effectiveFlush = flushConditional == null ? batchOwner == null : flushConditional.booleanValue();
++        boolean effectiveFlush = flushConditional == null
++                ? batchOwner != Thread.currentThread() : flushConditional.booleanValue();
+         final boolean flush = effectiveFlush || packet instanceof PacketPlayOutKeepAlive || packet instanceof PacketPlayOutKickDisconnect; // no delay for certain packets
+         // PandaSpigot end
+         final EnumProtocol enumprotocol = EnumProtocol.a(packet);
+@@ -417,7 +418,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
+                     // PandaSpigot end
+                 }
+             };
+-            // The tracker thread submits a waking flush after its own writes in a finally block.
++            // The batch owner submits a waking flush after its own writes in a finally block.
+             // Concurrent senders may race that flush and must wake the loop themselves.
+             if (!flush && batchOwner == Thread.currentThread() && eventLoop instanceof AbstractEventExecutor) {
+                 ((AbstractEventExecutor) eventLoop).lazyExecute(write);
+diff --git a/src/test/java/net/minecraft/server/NetworkFlushTest.java b/src/test/java/net/minecraft/server/NetworkFlushTest.java
+index ab0590a07c3c4fe9cffdb1a33044fed2895e86bb..df59d11fb9eb419119fab4112a227b7c9415b55f 100644
+--- a/src/test/java/net/minecraft/server/NetworkFlushTest.java
++++ b/src/test/java/net/minecraft/server/NetworkFlushTest.java
+@@ -120,17 +120,18 @@ public class NetworkFlushTest extends AbstractTestingBase {
+     }
+ 
+     @Test
+-    public void onlyTrackerWritesMayWaitForTheClosingFlush() throws Exception {
++    public void onlyBatchOwnerWritesMayWaitForTheClosingFlush() throws Exception {
+         Field config = PandaSpigotConfig.class.getDeclaredField("config");
+         config.setAccessible(true);
+         Object previous = config.get(null);
+         RecordingEventLoop loop = new RecordingEventLoop();
+         LocalChannel channel = new LocalChannel();
+         List<Object> writes = new ArrayList<>();
++        CountingFlush flushes = new CountingFlush();
+         try {
+             config.set(null, new PandaSpigotConfig());
+             loop.register(channel).sync();
+-            channel.pipeline().addLast(new ChannelOutboundHandlerAdapter() {
++            channel.pipeline().addLast(flushes, new ChannelOutboundHandlerAdapter() {
+                 @Override
+                 public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) {
+                     writes.add(message);
+@@ -144,11 +145,14 @@ public class NetworkFlushTest extends AbstractTestingBase {
+             Packet concurrent = new PacketPlayOutEntityVelocity(2, 0, 0, 0);
+             Packet urgent = new PacketPlayOutKeepAlive(1);
+             Packet last = new PacketPlayOutEntityVelocity(3, 0, 0, 0);
+-            network.disableAutomaticFlush();
++            assertTrue(network.beginChunkFlushBatch());
++            assertFalse("A nested batch must not replace the outer owner", network.beginChunkFlushBatch());
+             network.handle(first);
+             Thread sender = new Thread(() -> network.handle(concurrent));
+             sender.start();
+             sender.join();
++            loop.submit(() -> {}).sync();
++            assertEquals("Concurrent senders must flush independently of the owner", 1, flushes.flushes);
+             network.handle(urgent);
+             network.handle(last);
+             network.enableAutomaticFlush();

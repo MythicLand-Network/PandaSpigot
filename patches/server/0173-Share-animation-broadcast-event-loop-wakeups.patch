@@ -3,9 +3,10 @@ From: Local Performance <local@localhost>
 Date: Sat, 21 Nov 2026 17:28:00 +0800
 Subject: [PATCH] Share animation broadcast event loop wakeups
 
+
 diff --git a/src/main/java/net/minecraft/server/AnimationBroadcast.java b/src/main/java/net/minecraft/server/AnimationBroadcast.java
 new file mode 100644
-index 000000000..5c3b1f42c
+index 0000000000000000000000000000000000000000..5c3b1f42cae34f0496ae706c95979ece153cb468
 --- /dev/null
 +++ b/src/main/java/net/minecraft/server/AnimationBroadcast.java
 @@ -0,0 +1,53 @@
@@ -63,7 +64,7 @@ index 000000000..5c3b1f42c
 +    }
 +}
 diff --git a/src/main/java/net/minecraft/server/EntityTracker.java b/src/main/java/net/minecraft/server/EntityTracker.java
-index cb72b3672..f784e3148 100644
+index cb72b36725927272fddfdad929b268a7b06140ac..f784e31487e7112a384a90d842d71c39ff40279f 100644
 --- a/src/main/java/net/minecraft/server/EntityTracker.java
 +++ b/src/main/java/net/minecraft/server/EntityTracker.java
 @@ -222,10 +222,16 @@ public class EntityTracker {
@@ -86,7 +87,7 @@ index cb72b3672..f784e3148 100644
  
      public void untrackPlayer(EntityPlayer entityplayer) {
 diff --git a/src/main/java/net/minecraft/server/NetworkFlushHandler.java b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
-index 43d51cfa3..350050ed2 100644
+index 43d51cfa36fb0711afa96c03196d9164f3460c19..350050ed25c07d5e3baadfb8e690bc0c218e584b 100644
 --- a/src/main/java/net/minecraft/server/NetworkFlushHandler.java
 +++ b/src/main/java/net/minecraft/server/NetworkFlushHandler.java
 @@ -1,14 +1,36 @@
@@ -127,7 +128,7 @@ index 43d51cfa3..350050ed2 100644
      @Override
      public void write(ChannelHandlerContext ctx, Object message, ChannelPromise promise) throws Exception {
 diff --git a/src/main/java/net/minecraft/server/NetworkManager.java b/src/main/java/net/minecraft/server/NetworkManager.java
-index 245a09a8f..dc496e26e 100644
+index 245a09a8fd9e9c6fdfe825004f4da1d0350113b1..dc496e26ebf1d715225b951e41f0ea37719fb312 100644
 --- a/src/main/java/net/minecraft/server/NetworkManager.java
 +++ b/src/main/java/net/minecraft/server/NetworkManager.java
 @@ -90,6 +90,7 @@ public class NetworkManager extends SimpleChannelInboundHandler<Packet> {
@@ -180,7 +181,7 @@ index 245a09a8f..dc496e26e 100644
                  eventLoop.execute(write);
              }
 diff --git a/src/test/java/net/minecraft/server/NetworkFlushTest.java b/src/test/java/net/minecraft/server/NetworkFlushTest.java
-index ffd3f3382..888745f50 100644
+index ffd3f338204428e37c26c332d226494d6f48c7ac..888745f50e6f01e95b493a2c562e74c7f6ca9b7d 100644
 --- a/src/test/java/net/minecraft/server/NetworkFlushTest.java
 +++ b/src/test/java/net/minecraft/server/NetworkFlushTest.java
 @@ -163,8 +163,86 @@ public class NetworkFlushTest extends AbstractTestingBase {

@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Tue, 1 Dec 2026 19:00:00 +0800
+Subject: [PATCH] Budget automatic player saves alongside chunks
+
+
+diff --git a/src/main/java/net/minecraft/server/MinecraftServer.java b/src/main/java/net/minecraft/server/MinecraftServer.java
+index a3d5c1dc7c26a49668b7dfd0dee56a402ebed83c..2a09d343f45e0b9562159bb56a399a64a4c7cfa3 100644
+--- a/src/main/java/net/minecraft/server/MinecraftServer.java
++++ b/src/main/java/net/minecraft/server/MinecraftServer.java
+@@ -119,6 +119,7 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+     public java.util.Queue<Runnable> processQueue = new java.util.concurrent.ConcurrentLinkedQueue<Runnable>();
+     public int autosavePeriod;
+     private int automaticSaveWorldIndex; // PandaSpigot - Tick-budgeted automatic saving
++    private boolean automaticSavePlayersTurn = true;
+     // CraftBukkit end
+     // PandaSpigot start - Modern Tick Loop
+     private static final long OVERLOADED_THRESHOLD_NANOS = 20L * TimeUnit.SECONDS.toNanos(1L) / 20L;
+@@ -864,7 +865,7 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+         if (autosavePeriod > 0 && this.ticks % autosavePeriod == 0) { // CraftBukkit
+             SpigotTimings.worldSaveTimer.startTiming(); // Spigot
+             this.methodProfiler.a("save");
+-            this.v.savePlayers();
++            this.v.startAutomaticSave();
+             // Spigot Start
+             // We replace this with saving each individual world as this.saveChunks(...) is broken,
+             // and causes the main thread to sleep for random amounts of time depending on chunk activity
+@@ -952,11 +953,21 @@ public abstract class MinecraftServer extends IAsyncTaskHandlerReentrant<TickTas
+         long start = System.nanoTime();
+         int processed = 0;
+         int idleWorlds = 0;
+-        while (processed < config.autoSaveMaxChunksPerTick && idleWorlds < this.worlds.size()
++        PlayerList players = this.getPlayerList();
++        while (processed < config.autoSaveMaxChunksPerTick
++                && (idleWorlds < this.worlds.size() || (players != null && players.hasAutomaticSave()))
+                 && System.nanoTime() - start < config.autoSaveMaxMillisPerTick * 1000000.0) {
++            if (players != null && (this.automaticSavePlayersTurn || idleWorlds >= this.worlds.size())
++                    && players.saveNextAutomaticPlayer()) {
++                this.automaticSavePlayersTurn = false;
++                processed++;
++                continue;
++            }
++            if (idleWorlds >= this.worlds.size()) continue;
+             if (this.automaticSaveWorldIndex >= this.worlds.size()) this.automaticSaveWorldIndex = 0;
+             WorldServer world = this.worlds.get(this.automaticSaveWorldIndex++);
+             if (world.chunkProviderServer.saveNextAutomaticChunk()) {
++                this.automaticSavePlayersTurn = true;
+                 processed++;
+                 idleWorlds = 0;
+             } else {
+diff --git a/src/main/java/net/minecraft/server/PlayerList.java b/src/main/java/net/minecraft/server/PlayerList.java
+index f13a26d6807fd29364a4de14b5592dbd15b580b0..0450dea12a9d9ae7e8e79e4801d65d0d8104a033 100644
+--- a/src/main/java/net/minecraft/server/PlayerList.java
++++ b/src/main/java/net/minecraft/server/PlayerList.java
+@@ -51,6 +51,9 @@ public abstract class PlayerList {
+     public final List<EntityPlayer> players = new java.util.concurrent.CopyOnWriteArrayList(); // CraftBukkit - ArrayList -> CopyOnWriteArrayList: Iterator safety
+     private final Map<UUID, EntityPlayer> j = Maps.newHashMap();
+     private final Map<UUID, EntityPlayer> pendingGameModeUpdates = Maps.newLinkedHashMap();
++    private EntityPlayer[] automaticSavePlayers;
++    private int automaticSaveIndex;
++    private boolean automaticSaveRequested;
+     private final GameProfileBanList k;
+     private final IpBanList l;
+     private final OpList operators;
+@@ -1096,12 +1099,43 @@ public abstract class PlayerList {
+     }
+ 
+     public void savePlayers() {
++        this.automaticSavePlayers = null;
++        this.automaticSaveIndex = 0;
++        this.automaticSaveRequested = false;
+         for (int i = 0; i < this.players.size(); ++i) {
+             this.savePlayerFile((EntityPlayer) this.players.get(i));
+         }
+ 
+     }
+ 
++    // PandaSpigot start - Share the automatic save budget with chunks.
++    public void startAutomaticSave() {
++        this.automaticSaveRequested = true;
++    }
++
++    public boolean hasAutomaticSave() {
++        return this.automaticSaveRequested || this.automaticSavePlayers != null;
++    }
++
++    public boolean saveNextAutomaticPlayer() {
++        if (this.automaticSavePlayers == null) {
++            if (!this.automaticSaveRequested) return false;
++            this.automaticSaveRequested = false;
++            this.automaticSavePlayers = this.players.toArray(new EntityPlayer[0]);
++            this.automaticSaveIndex = 0;
++        }
++        if (this.automaticSaveIndex == this.automaticSavePlayers.length) {
++            this.automaticSavePlayers = null;
++            return false;
++        }
++        EntityPlayer player = this.automaticSavePlayers[this.automaticSaveIndex++];
++        // Disconnect already saves the old session. Never overwrite a replacement session.
++        if (this.a(player.getUniqueID()) == player) this.savePlayerFile(player);
++        if (this.automaticSaveIndex == this.automaticSavePlayers.length) this.automaticSavePlayers = null;
++        return true;
++    }
++    // PandaSpigot end
++
+     public void addWhitelist(GameProfile gameprofile) {
+         this.whitelist.add(new WhiteListEntry(gameprofile));
+     }
+diff --git a/src/test/java/net/minecraft/server/PlayerAutoSaveTest.java b/src/test/java/net/minecraft/server/PlayerAutoSaveTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f3331eabb589aeadc94e5c31dcec6d888c34d27
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/PlayerAutoSaveTest.java
+@@ -0,0 +1,199 @@
++package net.minecraft.server;
++
++import com.hpfxd.pandaspigot.config.PandaSpigotConfig;
++import com.hpfxd.pandaspigot.config.PandaSpigotWorldConfig;
++import java.lang.reflect.Field;
++import java.lang.reflect.Method;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.UUID;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class PlayerAutoSaveTest extends AbstractTestingBase {
++    @Test
++    public void pendingSavesUseLiveSessionsAndExplicitSavesCancelTheQueue() throws Exception {
++        RecordingList list = list();
++        TestPlayer first = player(), oldSession = player();
++        list.players.addAll(Arrays.asList(first, oldSession));
++        list.startAutomaticSave();
++        assertTrue(list.saveNextAutomaticPlayer());
++        TestPlayer replacement = player();
++        replacement.id = oldSession.id;
++        list.players.set(1, replacement);
++        list.startAutomaticSave();
++        assertTrue(list.saveNextAutomaticPlayer());
++        assertEquals(Arrays.asList(first), list.saved);
++        while (list.saveNextAutomaticPlayer()) {}
++        assertEquals(Arrays.asList(first, first, replacement), list.saved);
++        assertFalse(list.hasAutomaticSave());
++
++        list.startAutomaticSave();
++        list.saveNextAutomaticPlayer();
++        list.startAutomaticSave();
++        list.saved.clear();
++        list.savePlayers();
++        assertEquals(Arrays.asList(first, replacement), list.saved);
++        assertFalse(list.saveNextAutomaticPlayer());
++        assertFalse(list.hasAutomaticSave());
++    }
++
++    @Test
++    public void automaticPlayerSavesRespectTheSharedCountAndTimeBudgets() throws Exception {
++        RecordingList list = list();
++        for (int index = 0; index < 5; index++) list.players.add(player());
++        TestServer server = allocate(TestServer.class);
++        server.list = list;
++        server.worlds = new ArrayList<>();
++        PandaSpigotConfig config = new PandaSpigotConfig();
++        config.autoSaveMaxChunksPerTick = 2;
++        config.autoSaveMaxMillisPerTick = 10000;
++        Field field = PandaSpigotConfig.class.getDeclaredField("config");
++        field.setAccessible(true);
++        Object previous = field.get(null);
++        Method save = MinecraftServer.class.getDeclaredMethod("saveAutomaticChunks");
++        save.setAccessible(true);
++        try {
++            field.set(null, config);
++            list.startAutomaticSave();
++            save.invoke(server);
++            assertEquals(2, list.saved.size());
++            config.autoSaveMaxMillisPerTick = 5;
++            list.delayMillis = 20;
++            save.invoke(server);
++            assertEquals(3, list.saved.size());
++            save.invoke(server);
++            assertEquals(4, list.saved.size());
++            save.invoke(server);
++            assertEquals(5, list.saved.size());
++            assertFalse(list.hasAutomaticSave());
++        } finally {
++            field.set(null, previous);
++        }
++    }
++
++    @Test
++    public void overlappingPlayerCyclesCannotStarveChunksWithASingleSaveBudget() throws Exception {
++        RecordingList list = list();
++        for (int index = 0; index < 10; index++) list.players.add(player());
++        WorldServer world = allocate(WorldServer.class);
++        world.pandaSpigotConfig = new PandaSpigotWorldConfig();
++        RecordingProvider provider = new RecordingProvider(world);
++        world.chunkProviderServer = provider;
++        for (int index = 0; index < 10; index++) {
++            Chunk chunk = new Chunk(world, index, 0);
++            chunk.f(true);
++            provider.chunks.put(org.bukkit.craftbukkit.util.LongHash.toLong(index, 0), chunk);
++        }
++        TestServer server = allocate(TestServer.class);
++        server.list = list;
++        server.worlds = new ArrayList<>(Arrays.asList(world));
++        PandaSpigotConfig config = new PandaSpigotConfig();
++        config.autoSaveMaxChunksPerTick = 1;
++        config.autoSaveMaxMillisPerTick = 10000;
++        Field field = PandaSpigotConfig.class.getDeclaredField("config");
++        field.setAccessible(true);
++        Object previous = field.get(null);
++        Method save = MinecraftServer.class.getDeclaredMethod("saveAutomaticChunks");
++        save.setAccessible(true);
++        try {
++            field.set(null, config);
++            for (int tick = 0; tick < 8; tick++) {
++                list.startAutomaticSave();
++                provider.startAutomaticSave();
++                save.invoke(server);
++                assertEquals(tick + 1, list.saved.size() + provider.saved);
++            }
++            assertEquals(4, list.saved.size());
++            assertEquals(4, provider.saved);
++        } finally {
++            field.set(null, previous);
++        }
++    }
++
++    private static RecordingList list() throws Exception {
++        RecordingList list = allocate(RecordingList.class);
++        set(PlayerList.class, list, "players", new ArrayList<EntityPlayer>());
++        list.saved = new ArrayList<>();
++        return list;
++    }
++
++    private static TestPlayer player() throws Exception {
++        TestPlayer player = allocate(TestPlayer.class);
++        player.id = UUID.randomUUID();
++        return player;
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static void set(Class<?> type, Object target, String name, Object value) throws Exception {
++        Field field = type.getDeclaredField(name);
++        field.setAccessible(true);
++        field.set(target, value);
++    }
++
++    private static class TestPlayer extends EntityPlayer {
++        private UUID id;
++        private TestPlayer() {
++            super(null, null, null, null);
++        }
++        @Override
++        public UUID getUniqueID() {
++            return this.id;
++        }
++    }
++
++    private static class TestServer extends DedicatedServer {
++        private PlayerList list;
++        private TestServer() {
++            super(null);
++        }
++        @Override
++        public PlayerList getPlayerList() {
++            return this.list;
++        }
++    }
++
++    private static class RecordingProvider extends ChunkProviderServer {
++        private int saved;
++        private RecordingProvider(WorldServer world) {
++            super(world, null, null);
++        }
++        @Override
++        public void saveChunk(Chunk chunk) {
++            this.saved++;
++        }
++    }
++
++    private static class RecordingList extends PlayerList {
++        private List<EntityPlayer> saved;
++        private long delayMillis;
++        private RecordingList() {
++            super(null);
++        }
++        @Override
++        public EntityPlayer a(UUID id) {
++            for (EntityPlayer player : this.players) if (player.getUniqueID().equals(id)) return player;
++            return null;
++        }
++        @Override
++        protected void savePlayerFile(EntityPlayer player) {
++            this.saved.add(player);
++            if (this.delayMillis > 0) {
++                try {
++                    Thread.sleep(this.delayMillis);
++                } catch (InterruptedException error) {
++                    throw new AssertionError(error);
++                }
++            }
++        }
++    }
++}

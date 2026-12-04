@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Thu, 3 Dec 2026 13:39:45 +0800
+Subject: [PATCH] Pre-resolve event handler method handles
+
+
+diff --git a/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java b/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java
+index bc6b9d12fe2e008fbac6c7fcc30495e5ff3591c9..2ca137ab76cad441352a2118cdb960c2a2a5275d 100644
+--- a/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java
++++ b/src/main/java/org/bukkit/plugin/java/JavaPluginLoader.java
+@@ -4,8 +4,11 @@ import java.io.File;
+ import java.io.FileNotFoundException;
+ import java.io.IOException;
+ import java.io.InputStream;
+-import java.lang.reflect.InvocationTargetException;
++import java.lang.invoke.MethodHandle;
++import java.lang.invoke.MethodHandles;
++import java.lang.invoke.MethodType;
+ import java.lang.reflect.Method;
++import java.lang.reflect.Modifier;
+ import java.util.Arrays;
+ import java.util.HashMap;
+ import java.util.HashSet;
+@@ -291,15 +294,25 @@ public final class JavaPluginLoader implements PluginLoader {
+                 }
+             }
+ 
++            // PandaSpigot start - Resolve handler adaptation once, rather than reflecting on every event
++            final MethodHandle handler;
++            try {
++                MethodHandle target = MethodHandles.lookup().unreflect(method);
++                if (Modifier.isStatic(method.getModifiers())) {
++                    target = MethodHandles.dropArguments(target, 0, Listener.class);
++                }
++                handler = target.asType(MethodType.methodType(void.class, Listener.class, Event.class));
++            } catch (IllegalAccessException exception) {
++                throw new IllegalStateException("Unable to create event executor for " + method, exception);
++            }
++            // PandaSpigot end
+             EventExecutor executor = new co.aikar.timings.TimedEventExecutor(new EventExecutor() { // Spigot
+                 public void execute(Listener listener, Event event) throws EventException {
+                     try {
+                         if (!eventClass.isAssignableFrom(event.getClass())) {
+                             return;
+                         }
+-                        method.invoke(listener, event);
+-                    } catch (InvocationTargetException ex) {
+-                        throw new EventException(ex.getCause());
++                        handler.invokeExact(listener, event); // PandaSpigot
+                     } catch (Throwable t) {
+                         throw new EventException(t);
+                     }
+diff --git a/src/test/java/org/bukkit/plugin/java/JavaPluginLoaderEventExecutorTest.java b/src/test/java/org/bukkit/plugin/java/JavaPluginLoaderEventExecutorTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..0bddd72166b79cfd103cdac8288c9850118bfd76
+--- /dev/null
++++ b/src/test/java/org/bukkit/plugin/java/JavaPluginLoaderEventExecutorTest.java
+@@ -0,0 +1,168 @@
++package org.bukkit.plugin.java;
++
++import java.lang.reflect.InvocationTargetException;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import org.bukkit.TestServer;
++import org.bukkit.event.Cancellable;
++import org.bukkit.event.Event;
++import org.bukkit.event.EventException;
++import org.bukkit.event.EventHandler;
++import org.bukkit.event.EventPriority;
++import org.bukkit.event.HandlerList;
++import org.bukkit.event.Listener;
++import org.bukkit.plugin.RegisteredListener;
++import org.bukkit.plugin.TestPlugin;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class JavaPluginLoaderEventExecutorTest {
++    private final JavaPluginLoader loader = new JavaPluginLoader(TestServer.getInstance());
++    private final TestPlugin plugin = new TestPlugin("EventExecutorTest");
++
++    @Test
++    public void keepsPriorityCancellationAndSamePriorityRegistrationOrder() throws EventException {
++        HandlerList handlers = new HandlerList();
++        try {
++            for (Listener listener : Arrays.asList(new NormalListener("first"), new Canceller(),
++                    new NormalListener("last"), new IgnoringListener(), new MonitorListener(), new EarliestListener())) {
++                handlers.registerAll(loader.createRegisteredListeners(listener, plugin).get(TestEvent.class));
++            }
++            TestEvent event = new TestEvent(false);
++            for (RegisteredListener listener : handlers.getRegisteredListeners()) {
++                listener.callEvent(event);
++            }
++            assertEquals(Arrays.asList("earliest", "first", "cancel", "last", "monitor"), event.calls);
++            assertTrue(event.isCancelled());
++        } finally {
++            handlers.unregister(plugin);
++        }
++    }
++
++    @Test
++    public void supportsPrivateReturningInheritedStaticDefaultAndBridgeHandlers() throws EventException {
++        TestEvent event = new ChildEvent();
++        for (Listener listener : Arrays.asList(new PrivateReturningListener(), new InheritedListener(),
++                new StaticListener(), new DefaultImplementation(), new BridgeListener())) {
++            RegisteredListener registration = registration(listener);
++            registration.callEvent(new OtherEvent());
++            registration.callEvent(event);
++        }
++        assertEquals(Arrays.asList("private", "inherited", "static", "default", "bridge"), event.calls);
++        TestEvent async = new TestEvent(true);
++        registration(new PrivateReturningListener()).callEvent(async);
++        assertTrue(async.isAsynchronous());
++        assertEquals(Arrays.asList("private"), async.calls);
++    }
++
++    @Test
++    public void preservesTheExactHandlerFailureAsEventExceptionCause() throws EventException {
++        for (Throwable failure : Arrays.asList(new IllegalStateException("handler"), new AssertionError("handler"),
++                new EventException(new Exception("nested")), new InvocationTargetException(new Exception("nested")))) {
++            RegisteredListener listener = registration(new FailingListener(failure));
++            try {
++                listener.callEvent(new TestEvent(false));
++                fail("Expected the handler failure to be wrapped");
++            } catch (EventException exception) {
++                assertSame(failure, exception.getCause());
++            }
++        }
++    }
++
++    private RegisteredListener registration(Listener listener) {
++        Map<Class<? extends Event>, Set<RegisteredListener>> registrations = loader.createRegisteredListeners(listener, plugin);
++        assertEquals(1, registrations.size());
++        Set<RegisteredListener> handlers = registrations.get(TestEvent.class);
++        assertNotNull(handlers);
++        assertEquals(1, handlers.size());
++        return handlers.iterator().next();
++    }
++
++    public static class TestEvent extends Event implements Cancellable {
++        private static final HandlerList HANDLERS = new HandlerList();
++        final List<String> calls = new ArrayList<String>();
++        private boolean cancelled;
++
++        TestEvent(boolean async) { super(async); }
++        public HandlerList getHandlers() { return HANDLERS; }
++        public static HandlerList getHandlerList() { return HANDLERS; }
++        public boolean isCancelled() { return cancelled; }
++        public void setCancelled(boolean cancelled) { this.cancelled = cancelled; }
++    }
++
++    private static final class ChildEvent extends TestEvent {
++        ChildEvent() { super(false); }
++    }
++
++    private static final class OtherEvent extends Event {
++        public HandlerList getHandlers() { return TestEvent.getHandlerList(); }
++    }
++
++    private static class NormalListener implements Listener {
++        private final String name;
++        NormalListener(String name) { this.name = name; }
++        @EventHandler public void handle(TestEvent event) { event.calls.add(name); }
++    }
++
++    private static final class EarliestListener implements Listener {
++        @EventHandler(priority = EventPriority.LOWEST)
++        public void handle(TestEvent event) { event.calls.add("earliest"); }
++    }
++
++    private static final class Canceller implements Listener {
++        @EventHandler public void handle(TestEvent event) {
++            event.calls.add("cancel");
++            event.setCancelled(true);
++        }
++    }
++
++    private static final class IgnoringListener implements Listener {
++        @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
++        public void handle(TestEvent event) { event.calls.add("ignored"); }
++    }
++
++    private static final class MonitorListener implements Listener {
++        @EventHandler(priority = EventPriority.MONITOR)
++        public void handle(TestEvent event) { event.calls.add("monitor"); }
++    }
++
++    private static final class PrivateReturningListener implements Listener {
++        @EventHandler private int handle(TestEvent event) {
++            event.calls.add("private");
++            return 7;
++        }
++    }
++
++    public static class ParentListener implements Listener {
++        @EventHandler public void handle(TestEvent event) { event.calls.add("inherited"); }
++    }
++
++    private static final class InheritedListener extends ParentListener { }
++
++    private static final class StaticListener implements Listener {
++        @EventHandler public static void handle(TestEvent event) { event.calls.add("static"); }
++    }
++
++    public interface DefaultListener extends Listener {
++        @EventHandler default void handle(TestEvent event) { event.calls.add("default"); }
++    }
++
++    private static final class DefaultImplementation implements DefaultListener { }
++
++    private static class GenericListener<T extends Event> implements Listener {
++        public void handle(T event) { }
++    }
++
++    private static final class BridgeListener extends GenericListener<TestEvent> {
++        @Override @EventHandler public void handle(TestEvent event) { event.calls.add("bridge"); }
++    }
++
++    private static final class FailingListener implements Listener {
++        private final Throwable failure;
++        FailingListener(Throwable failure) { this.failure = failure; }
++        @EventHandler public void handle(TestEvent event) throws Throwable { throw failure; }
++    }
++}

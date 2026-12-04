@@ -414,6 +414,108 @@ index 05034b0c6e746a9bf5a38733b1efa7a245dd8ccd..09b5d657842e68701a5982773d1e4eef
                      }
                  }
              } else if (this.trackedPlayers.contains(entityplayer)) {
+diff --git a/src/main/java/net/minecraft/server/EquipmentTagMap.java b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..12df0e403fbbe9389b4a95818c1c8aa8d8b4d497
+--- /dev/null
++++ b/src/main/java/net/minecraft/server/EquipmentTagMap.java
+@@ -0,0 +1,96 @@
++package net.minecraft.server;
++
++import com.google.common.collect.Maps;
++import java.io.DataOutput;
++import java.io.IOException;
++import java.util.AbstractMap;
++import java.util.Map;
++import java.util.Objects;
++import java.util.Set;
++
++/** Detached packet values. Most nested equipment tags never need a mutable hash table. */
++final class EquipmentTagMap extends AbstractMap<String, NBTBase> {
++    private final String[] keys;
++    private final NBTBase[] values;
++    private volatile Map<String, NBTBase> editable;
++
++    EquipmentTagMap(Map<String, NBTBase> source) {
++        this(source, null);
++    }
++
++    EquipmentTagMap(Map<String, NBTBase> source, String excludedKey) {
++        if (source instanceof EquipmentTagMap && ((EquipmentTagMap) source).editable == null) {
++            EquipmentTagMap snapshot = (EquipmentTagMap) source;
++            boolean filtered = excludedKey != null && snapshot.containsKey(excludedKey);
++            this.keys = filtered ? new String[snapshot.keys.length - 1] : snapshot.keys;
++            this.values = new NBTBase[this.keys.length];
++            int destination = 0;
++            for (int i = 0; i < snapshot.keys.length; i++) {
++                if (excludedKey != null && excludedKey.equals(snapshot.keys[i])) continue;
++                if (filtered) this.keys[destination] = snapshot.keys[i];
++                this.values[destination++] = copyTag(snapshot.values[i]);
++            }
++        } else {
++            int size = source.size();
++            if (excludedKey != null && source.containsKey(excludedKey)) size--;
++            this.keys = new String[size];
++            this.values = new NBTBase[size];
++            int i = 0;
++            for (Entry<String, NBTBase> entry : source.entrySet()) {
++                if (excludedKey != null && excludedKey.equals(entry.getKey())) continue;
++                this.keys[i] = entry.getKey();
++                this.values[i++] = copyTag(entry.getValue());
++            }
++        }
++    }
++
++    void write(DataOutput output) throws IOException {
++        Map<String, NBTBase> changed = this.editable;
++        if (changed != null) {
++            for (Entry<String, NBTBase> entry : changed.entrySet()) {
++                NBTTagCompound.a(entry.getKey(), entry.getValue(), output);
++            }
++        } else {
++            for (int i = 0; i < this.keys.length; i++) {
++                NBTTagCompound.a(this.keys[i], this.values[i], output);
++            }
++        }
++    }
++
++    private static NBTBase copyTag(NBTBase value) {
++        return value.getClass() == NBTTagCompound.class ? ((NBTTagCompound) value).copyForEquipment() : value.clone();
++    }
++
++    private Map<String, NBTBase> mutableMap() {
++        Map<String, NBTBase> result = this.editable;
++        if (result != null) return result;
++        synchronized (this) {
++            if (this.editable == null) {
++                result = Maps.newHashMapWithExpectedSize(this.keys.length);
++                for (int i = 0; i < this.keys.length; i++) result.put(this.keys[i], this.values[i]);
++                this.editable = result;
++            }
++            return this.editable;
++        }
++    }
++
++    @Override public int size() { return this.editable != null ? this.editable.size() : this.keys.length; }
++    @Override public Set<Entry<String, NBTBase>> entrySet() { return this.mutableMap().entrySet(); }
++    @Override public NBTBase put(String key, NBTBase value) { return this.mutableMap().put(key, value); }
++    @Override public NBTBase remove(Object key) { return this.mutableMap().remove(key); }
++    @Override public void clear() { this.mutableMap().clear(); }
++
++    @Override public NBTBase get(Object key) {
++        if (this.editable != null || this.keys.length > 16) return this.mutableMap().get(key);
++        for (int i = 0; i < this.keys.length; i++) {
++            if (Objects.equals(this.keys[i], key)) return this.values[i];
++        }
++        return null;
++    }
++
++    @Override public boolean containsKey(Object key) {
++        if (this.editable != null || this.keys.length > 16) return this.mutableMap().containsKey(key);
++        for (String candidate : this.keys) if (Objects.equals(candidate, key)) return true;
++        return false;
++    }
++}
 diff --git a/src/main/java/net/minecraft/server/ItemStack.java b/src/main/java/net/minecraft/server/ItemStack.java
 index 015ce283495dc57c8a9dc018ad36a04ebfd637d0..871f6ffff6bc24e378424767423a840d0b9ab849 100644
 --- a/src/main/java/net/minecraft/server/ItemStack.java
@@ -562,6 +664,66 @@ index f8ae2cc0f73973706906a75134c025bb4fb36baa..721d3f056cee80b6ceefa218d6df1670
          }
  
          EventLoop eventLoop = this.channel.eventLoop();
+diff --git a/src/main/java/net/minecraft/server/PacketCompressor.java b/src/main/java/net/minecraft/server/PacketCompressor.java
+index 8107890ffbc205f5ce7e22c04d62fb8b16d087c2..46f1ac31f6c314c3f15f21f1dc807360320f2035 100644
+--- a/src/main/java/net/minecraft/server/PacketCompressor.java
++++ b/src/main/java/net/minecraft/server/PacketCompressor.java
+@@ -7,7 +7,9 @@ import java.util.zip.Deflater;
+ 
+ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+ 
++    private static final int MAX_RETAINED_INPUT = 1024 * 1024;
+     private final byte[] a = new byte[8192];
++    private byte[] input = new byte[0];
+     private final Deflater b;
+     private int c;
+ 
+@@ -24,11 +26,26 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+             packetdataserializer.b(0);
+             packetdataserializer.writeBytes(bytebuf);
+         } else {
+-            byte[] abyte = new byte[i];
+-
+-            bytebuf.readBytes(abyte);
+-            packetdataserializer.b(abyte.length);
+-            this.b.setInput(abyte, 0, i);
++            byte[] abyte;
++            int offset;
++            if (bytebuf.hasArray()) {
++                abyte = bytebuf.array();
++                offset = bytebuf.arrayOffset() + bytebuf.readerIndex();
++                bytebuf.skipBytes(i);
++            } else {
++                if (i > MAX_RETAINED_INPUT) abyte = new byte[i];
++                else {
++                    if (this.input.length < i) {
++                        int capacity = Math.max(8192, Integer.highestOneBit(i - 1) << 1);
++                        this.input = new byte[capacity];
++                    }
++                    abyte = this.input;
++                }
++                bytebuf.readBytes(abyte, 0, i);
++                offset = 0;
++            }
++            packetdataserializer.b(i);
++            this.b.setInput(abyte, offset, i);
+             this.b.finish();
+ 
+             while (!this.b.finished()) {
+@@ -42,6 +59,13 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
+ 
+     }
+ 
++    @Override
++    public void handlerRemoved(ChannelHandlerContext context) throws Exception {
++        this.b.end();
++        this.input = new byte[0];
++        super.handlerRemoved(context);
++    }
++
+     public void a(int i) {
+         this.c = i;
+     }
 diff --git a/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java b/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java
 index 0fe8920b4cd8d28144bbbcfddee678bca6bff36c..4ed99c959bd95dcc758d0f9be3567f388aba10c7 100644
 --- a/src/main/java/net/minecraft/server/PacketPlayOutEntityEquipment.java
@@ -653,6 +815,67 @@ index 2e961af6ffb59b240feeae0bbafac61d7c88a52b..3977980ea8e77aaac1b082a15b62cc03
      @Override
      public void a(PacketDataSerializer packetdataserializer) throws IOException {
          this.a = (PacketPlayOutPlayerInfo.EnumPlayerInfoAction) packetdataserializer.a(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.class);
+diff --git a/src/main/java/net/minecraft/server/PendingChunkList.java b/src/main/java/net/minecraft/server/PendingChunkList.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad45725e0a9afc64e9d818915718588eb58fc22b
+--- /dev/null
++++ b/src/main/java/net/minecraft/server/PendingChunkList.java
+@@ -0,0 +1,55 @@
++package net.minecraft.server;
++
++import com.google.common.collect.HashMultiset;
++import com.google.common.collect.Multiset;
++import java.util.AbstractList;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.RandomAccess;
++
++/** The public pending queue remains an ordered List, including support for duplicate entries. */
++final class PendingChunkList extends AbstractList<ChunkCoordIntPair> implements RandomAccess {
++    private final ArrayList<ChunkCoordIntPair> entries = new ArrayList<>();
++    private final Multiset<ChunkCoordIntPair> membership = HashMultiset.create();
++
++    @Override public ChunkCoordIntPair get(int index) { return entries.get(index); }
++    @Override public int size() { return entries.size(); }
++    @Override public boolean contains(Object value) { return membership.contains(value); }
++
++    @Override public void add(int index, ChunkCoordIntPair value) {
++        entries.add(index, value);
++        membership.add(value);
++        modCount++;
++    }
++
++    @Override public ChunkCoordIntPair set(int index, ChunkCoordIntPair value) {
++        ChunkCoordIntPair old = entries.set(index, value);
++        membership.remove(old);
++        membership.add(value);
++        return old;
++    }
++
++    @Override public ChunkCoordIntPair remove(int index) {
++        ChunkCoordIntPair old = entries.remove(index);
++        membership.remove(old);
++        modCount++;
++        return old;
++    }
++
++    @Override public boolean remove(Object value) {
++        if (!membership.contains(value)) return false;
++        remove(entries.indexOf(value));
++        return true;
++    }
++
++    @Override public void clear() {
++        entries.clear();
++        membership.clear();
++        modCount++;
++    }
++
++    @Override public void sort(Comparator<? super ChunkCoordIntPair> comparator) {
++        entries.sort(comparator);
++        modCount++;
++    }
++}
 diff --git a/src/main/java/net/minecraft/server/PlayerChunkMap.java b/src/main/java/net/minecraft/server/PlayerChunkMap.java
 index 51323a868cb85858e702bcd3d9a6566dbefe6fce..ed5513962f6aaea68a26175c0863d39aa66ccd47 100644
 --- a/src/main/java/net/minecraft/server/PlayerChunkMap.java
@@ -1195,419 +1418,6 @@ index 1ad56396fbb323839d6950040b047c72e79d73ed..14a2389006b72ed5a922323c5c410021
          player.chunkCoordIntPairQueue.addAll(Arrays.asList(outer, adjacent));
          assertEquals(Arrays.asList(center, adjacent), map.getPendingNearbyChunks(player));
  
-diff --git a/src/main/java/net/minecraft/server/EquipmentTagMap.java b/src/main/java/net/minecraft/server/EquipmentTagMap.java
-new file mode 100644
-index 0000000000000000000000000000000000000000..12df0e403fbbe9389b4a95818c1c8aa8d8b4d497
---- /dev/null
-+++ b/src/main/java/net/minecraft/server/EquipmentTagMap.java
-@@ -0,0 +1,96 @@
-+package net.minecraft.server;
-+
-+import com.google.common.collect.Maps;
-+import java.io.DataOutput;
-+import java.io.IOException;
-+import java.util.AbstractMap;
-+import java.util.Map;
-+import java.util.Objects;
-+import java.util.Set;
-+
-+/** Detached packet values. Most nested equipment tags never need a mutable hash table. */
-+final class EquipmentTagMap extends AbstractMap<String, NBTBase> {
-+    private final String[] keys;
-+    private final NBTBase[] values;
-+    private volatile Map<String, NBTBase> editable;
-+
-+    EquipmentTagMap(Map<String, NBTBase> source) {
-+        this(source, null);
-+    }
-+
-+    EquipmentTagMap(Map<String, NBTBase> source, String excludedKey) {
-+        if (source instanceof EquipmentTagMap && ((EquipmentTagMap) source).editable == null) {
-+            EquipmentTagMap snapshot = (EquipmentTagMap) source;
-+            boolean filtered = excludedKey != null && snapshot.containsKey(excludedKey);
-+            this.keys = filtered ? new String[snapshot.keys.length - 1] : snapshot.keys;
-+            this.values = new NBTBase[this.keys.length];
-+            int destination = 0;
-+            for (int i = 0; i < snapshot.keys.length; i++) {
-+                if (excludedKey != null && excludedKey.equals(snapshot.keys[i])) continue;
-+                if (filtered) this.keys[destination] = snapshot.keys[i];
-+                this.values[destination++] = copyTag(snapshot.values[i]);
-+            }
-+        } else {
-+            int size = source.size();
-+            if (excludedKey != null && source.containsKey(excludedKey)) size--;
-+            this.keys = new String[size];
-+            this.values = new NBTBase[size];
-+            int i = 0;
-+            for (Entry<String, NBTBase> entry : source.entrySet()) {
-+                if (excludedKey != null && excludedKey.equals(entry.getKey())) continue;
-+                this.keys[i] = entry.getKey();
-+                this.values[i++] = copyTag(entry.getValue());
-+            }
-+        }
-+    }
-+
-+    void write(DataOutput output) throws IOException {
-+        Map<String, NBTBase> changed = this.editable;
-+        if (changed != null) {
-+            for (Entry<String, NBTBase> entry : changed.entrySet()) {
-+                NBTTagCompound.a(entry.getKey(), entry.getValue(), output);
-+            }
-+        } else {
-+            for (int i = 0; i < this.keys.length; i++) {
-+                NBTTagCompound.a(this.keys[i], this.values[i], output);
-+            }
-+        }
-+    }
-+
-+    private static NBTBase copyTag(NBTBase value) {
-+        return value.getClass() == NBTTagCompound.class ? ((NBTTagCompound) value).copyForEquipment() : value.clone();
-+    }
-+
-+    private Map<String, NBTBase> mutableMap() {
-+        Map<String, NBTBase> result = this.editable;
-+        if (result != null) return result;
-+        synchronized (this) {
-+            if (this.editable == null) {
-+                result = Maps.newHashMapWithExpectedSize(this.keys.length);
-+                for (int i = 0; i < this.keys.length; i++) result.put(this.keys[i], this.values[i]);
-+                this.editable = result;
-+            }
-+            return this.editable;
-+        }
-+    }
-+
-+    @Override public int size() { return this.editable != null ? this.editable.size() : this.keys.length; }
-+    @Override public Set<Entry<String, NBTBase>> entrySet() { return this.mutableMap().entrySet(); }
-+    @Override public NBTBase put(String key, NBTBase value) { return this.mutableMap().put(key, value); }
-+    @Override public NBTBase remove(Object key) { return this.mutableMap().remove(key); }
-+    @Override public void clear() { this.mutableMap().clear(); }
-+
-+    @Override public NBTBase get(Object key) {
-+        if (this.editable != null || this.keys.length > 16) return this.mutableMap().get(key);
-+        for (int i = 0; i < this.keys.length; i++) {
-+            if (Objects.equals(this.keys[i], key)) return this.values[i];
-+        }
-+        return null;
-+    }
-+
-+    @Override public boolean containsKey(Object key) {
-+        if (this.editable != null || this.keys.length > 16) return this.mutableMap().containsKey(key);
-+        for (String candidate : this.keys) if (Objects.equals(candidate, key)) return true;
-+        return false;
-+    }
-+}
-diff --git a/src/main/java/net/minecraft/server/PendingChunkList.java b/src/main/java/net/minecraft/server/PendingChunkList.java
-new file mode 100644
-index 0000000000000000000000000000000000000000..ad45725e0a9afc64e9d818915718588eb58fc22b
---- /dev/null
-+++ b/src/main/java/net/minecraft/server/PendingChunkList.java
-@@ -0,0 +1,55 @@
-+package net.minecraft.server;
-+
-+import com.google.common.collect.HashMultiset;
-+import com.google.common.collect.Multiset;
-+import java.util.AbstractList;
-+import java.util.ArrayList;
-+import java.util.Comparator;
-+import java.util.RandomAccess;
-+
-+/** The public pending queue remains an ordered List, including support for duplicate entries. */
-+final class PendingChunkList extends AbstractList<ChunkCoordIntPair> implements RandomAccess {
-+    private final ArrayList<ChunkCoordIntPair> entries = new ArrayList<>();
-+    private final Multiset<ChunkCoordIntPair> membership = HashMultiset.create();
-+
-+    @Override public ChunkCoordIntPair get(int index) { return entries.get(index); }
-+    @Override public int size() { return entries.size(); }
-+    @Override public boolean contains(Object value) { return membership.contains(value); }
-+
-+    @Override public void add(int index, ChunkCoordIntPair value) {
-+        entries.add(index, value);
-+        membership.add(value);
-+        modCount++;
-+    }
-+
-+    @Override public ChunkCoordIntPair set(int index, ChunkCoordIntPair value) {
-+        ChunkCoordIntPair old = entries.set(index, value);
-+        membership.remove(old);
-+        membership.add(value);
-+        return old;
-+    }
-+
-+    @Override public ChunkCoordIntPair remove(int index) {
-+        ChunkCoordIntPair old = entries.remove(index);
-+        membership.remove(old);
-+        modCount++;
-+        return old;
-+    }
-+
-+    @Override public boolean remove(Object value) {
-+        if (!membership.contains(value)) return false;
-+        remove(entries.indexOf(value));
-+        return true;
-+    }
-+
-+    @Override public void clear() {
-+        entries.clear();
-+        membership.clear();
-+        modCount++;
-+    }
-+
-+    @Override public void sort(Comparator<? super ChunkCoordIntPair> comparator) {
-+        entries.sort(comparator);
-+        modCount++;
-+    }
-+}
-diff --git a/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
-new file mode 100644
-index 0000000000000000000000000000000000000000..95d7503f07a488ca5183eed5183d1daa884f7ef3
---- /dev/null
-+++ b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
-@@ -0,0 +1,184 @@
-+package net.minecraft.server;
-+
-+import com.mojang.authlib.GameProfile;
-+import io.netty.buffer.ByteBuf;
-+import io.netty.buffer.Unpooled;
-+import org.bukkit.Bukkit;
-+import org.bukkit.Server;
-+import org.bukkit.craftbukkit.entity.CraftPlayer;
-+import org.bukkit.entity.Player;
-+import org.bukkit.plugin.SimplePluginManager;
-+import org.bukkit.support.AbstractTestingBase;
-+import org.junit.BeforeClass;
-+import org.junit.Test;
-+
-+import java.lang.reflect.Field;
-+import java.lang.reflect.Proxy;
-+import java.util.*;
-+import static org.junit.Assert.*;
-+
-+public class PlayerGameModeUpdatesTest extends AbstractTestingBase {
-+    @BeforeClass
-+    public static void initializePlayerWrappers() throws Exception {
-+        Server previous = Bukkit.getServer();
-+        SimplePluginManager manager = new SimplePluginManager(null, null);
-+        Server proxy = (Server) Proxy.newProxyInstance(Server.class.getClassLoader(), new Class<?>[]{Server.class},
-+                (object, method, arguments) -> {
-+                    if (method.getName().equals("getPluginManager")) return manager;
-+                    return method.invoke(previous, arguments);
-+                });
-+        set(Bukkit.class, null, "server", proxy);
-+        try {
-+            Class.forName(CraftPlayer.class.getName(), true, CraftPlayer.class.getClassLoader());
-+        } finally {
-+            set(Bukkit.class, null, "server", previous);
-+        }
-+    }
-+
-+    @Test
-+    public void repeatedOrdinaryTransitionsKeepOwnerImmediateAndPublishOnlyTheFinalObserverValue() throws Exception {
-+        TestList list = list();
-+        TestPlayer source = player("source");
-+        TestPlayer viewer = player("viewer");
-+        list.players.addAll(Arrays.asList(source, viewer));
-+        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
-+        list.sendGameModeUpdate(source, true);
-+        source.mode(WorldSettings.EnumGamemode.ADVENTURE);
-+        list.sendGameModeUpdate(source, true);
-+        assertEquals(2, source.connection().packets.size());
-+        assertTrue(viewer.connection().packets.isEmpty());
-+
-+        list.flushGameModeUpdates();
-+
-+        assertEquals(1, viewer.connection().packets.size());
-+        assertEquals(Collections.singletonMap(source.getUniqueID(), WorldSettings.EnumGamemode.ADVENTURE),
-+                modes(viewer.connection().packets.get(0)));
-+        assertEquals(2, source.connection().packets.size());
-+        list.flushGameModeUpdates();
-+        assertEquals(1, viewer.connection().packets.size());
-+    }
-+
-+    @Test
-+    public void eachViewerReceivesOnlyVisibleEntries() throws Exception {
-+        TestList list = list();
-+        TestPlayer first = player("first"), second = player("second"), viewer = player("viewer");
-+        list.players.addAll(Arrays.asList(first, second, viewer));
-+        viewer.craft.hidden.add(first.getUniqueID());
-+        list.sendGameModeUpdate(first, true);
-+        list.sendGameModeUpdate(second, true);
-+        list.flushGameModeUpdates();
-+
-+        assertEquals(Collections.singleton(second.getUniqueID()), modes(viewer.connection().packets.get(0)).keySet());
-+        assertEquals(Collections.singleton(second.getUniqueID()), modes(first.connection().packets.get(1)).keySet());
-+        assertEquals(Collections.singleton(first.getUniqueID()), modes(second.connection().packets.get(1)).keySet());
-+    }
-+
-+    @Test
-+    public void immediateModesDiscardAnEarlierDeferredValueAndDisconnectedSourcesAreOmitted() throws Exception {
-+        TestList list = list();
-+        TestPlayer source = player("source"), viewer = player("viewer");
-+        list.players.addAll(Arrays.asList(source, viewer));
-+        list.sendGameModeUpdate(source, true);
-+        source.mode(WorldSettings.EnumGamemode.SPECTATOR);
-+        list.sendGameModeUpdate(source, false);
-+        list.flushGameModeUpdates();
-+        assertEquals(1, viewer.connection().packets.size());
-+        assertEquals(WorldSettings.EnumGamemode.SPECTATOR, modes(viewer.connection().packets.get(0)).get(source.getUniqueID()));
-+
-+        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
-+        list.sendGameModeUpdate(source, true);
-+        list.players.remove(source);
-+        list.flushGameModeUpdates();
-+        assertEquals(1, viewer.connection().packets.size());
-+    }
-+
-+    private static Map<UUID, WorldSettings.EnumGamemode> modes(Packet packet) throws Exception {
-+        ByteBuf buffer = Unpooled.buffer();
-+        try {
-+            PacketDataSerializer bytes = new PacketDataSerializer(buffer);
-+            ((PacketPlayOutPlayerInfo) packet).b(bytes);
-+            assertEquals(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE,
-+                    bytes.a(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.class));
-+            int count = bytes.e();
-+            Map<UUID, WorldSettings.EnumGamemode> result = new LinkedHashMap<>();
-+            for (int index = 0; index < count; index++)
-+                result.put(bytes.g(), WorldSettings.EnumGamemode.getById(bytes.e()));
-+            assertEquals(0, bytes.readableBytes());
-+            return result;
-+        } finally {
-+            buffer.release();
-+        }
-+    }
-+
-+    private static TestList list() throws Exception {
-+        TestList list = allocate(TestList.class);
-+        set(PlayerList.class, list, "players", new ArrayList<EntityPlayer>());
-+        set(PlayerList.class, list, "pendingGameModeUpdates", new LinkedHashMap<UUID, EntityPlayer>());
-+        return list;
-+    }
-+
-+    private static TestPlayer player(String name) throws Exception {
-+        TestPlayer player = allocate(TestPlayer.class);
-+        player.profile = new GameProfile(UUID.randomUUID(), name);
-+        player.craft = allocate(TestCraftPlayer.class);
-+        player.craft.id = player.profile.getId();
-+        player.craft.hidden = new HashSet<>();
-+        TestConnection connection = allocate(TestConnection.class);
-+        connection.packets = new ArrayList<>();
-+        player.playerConnection = connection;
-+        set(EntityPlayer.class, player, "playerInteractManager", new TestInteraction());
-+        return player;
-+    }
-+
-+    private static <T> T allocate(Class<T> type) throws Exception {
-+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
-+        Field field = unsafe.getDeclaredField("theUnsafe");
-+        field.setAccessible(true);
-+        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
-+    }
-+
-+    private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
-+        Field field = owner.getDeclaredField(name);
-+        field.setAccessible(true);
-+        field.set(target, value);
-+    }
-+
-+    private static class TestList extends PlayerList {
-+        private TestList() { super(null); }
-+        @Override public EntityPlayer a(UUID id) {
-+            for (EntityPlayer player : this.players) if (player.getUniqueID().equals(id)) return player;
-+            return null;
-+        }
-+    }
-+
-+    private static class TestPlayer extends EntityPlayer {
-+        private GameProfile profile;
-+        private TestCraftPlayer craft;
-+        private TestPlayer() { super(null, null, null, null); }
-+        @Override public GameProfile getProfile() { return this.profile; }
-+        @Override public UUID getUniqueID() { return this.profile.getId(); }
-+        @Override public CraftPlayer getBukkitEntity() { return this.craft; }
-+        private TestConnection connection() { return (TestConnection) this.playerConnection; }
-+        private void mode(WorldSettings.EnumGamemode mode) { ((TestInteraction) this.playerInteractManager).mode = mode; }
-+    }
-+
-+    private static class TestCraftPlayer extends CraftPlayer {
-+        private UUID id;
-+        private Set<UUID> hidden;
-+        private TestCraftPlayer() { super(null, null); }
-+        @Override public UUID getUniqueId() { return this.id; }
-+        @Override public boolean canSee(Player other) { return !this.hidden.contains(other.getUniqueId()); }
-+    }
-+
-+    private static class TestInteraction extends PlayerInteractManager {
-+        private WorldSettings.EnumGamemode mode = WorldSettings.EnumGamemode.SURVIVAL;
-+        private TestInteraction() { super(null); }
-+        @Override public WorldSettings.EnumGamemode getGameMode() { return this.mode; }
-+    }
-+
-+    private static class TestConnection extends PlayerConnection {
-+        private List<Packet> packets;
-+        private TestConnection() { super(null, null, null); }
-+        @Override public void sendPacket(Packet packet) { this.packets.add(packet); }
-+    }
-+}
-diff --git a/src/main/java/net/minecraft/server/PacketCompressor.java b/src/main/java/net/minecraft/server/PacketCompressor.java
-index 8107890ffbc205f5ce7e22c04d62fb8b16d087c2..46f1ac31f6c314c3f15f21f1dc807360320f2035 100644
---- a/src/main/java/net/minecraft/server/PacketCompressor.java
-+++ b/src/main/java/net/minecraft/server/PacketCompressor.java
-@@ -7,7 +7,9 @@ import java.util.zip.Deflater;
- 
- public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
- 
-+    private static final int MAX_RETAINED_INPUT = 1024 * 1024;
-     private final byte[] a = new byte[8192];
-+    private byte[] input = new byte[0];
-     private final Deflater b;
-     private int c;
- 
-@@ -24,11 +26,26 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
-             packetdataserializer.b(0);
-             packetdataserializer.writeBytes(bytebuf);
-         } else {
--            byte[] abyte = new byte[i];
--
--            bytebuf.readBytes(abyte);
--            packetdataserializer.b(abyte.length);
--            this.b.setInput(abyte, 0, i);
-+            byte[] abyte;
-+            int offset;
-+            if (bytebuf.hasArray()) {
-+                abyte = bytebuf.array();
-+                offset = bytebuf.arrayOffset() + bytebuf.readerIndex();
-+                bytebuf.skipBytes(i);
-+            } else {
-+                if (i > MAX_RETAINED_INPUT) abyte = new byte[i];
-+                else {
-+                    if (this.input.length < i) {
-+                        int capacity = Math.max(8192, Integer.highestOneBit(i - 1) << 1);
-+                        this.input = new byte[capacity];
-+                    }
-+                    abyte = this.input;
-+                }
-+                bytebuf.readBytes(abyte, 0, i);
-+                offset = 0;
-+            }
-+            packetdataserializer.b(i);
-+            this.b.setInput(abyte, offset, i);
-             this.b.finish();
- 
-             while (!this.b.finished()) {
-@@ -42,6 +59,13 @@ public class PacketCompressor extends MessageToByteEncoder<ByteBuf> {
- 
-     }
- 
-+    @Override
-+    public void handlerRemoved(ChannelHandlerContext context) throws Exception {
-+        this.b.end();
-+        this.input = new byte[0];
-+        super.handlerRemoved(context);
-+    }
-+
-     public void a(int i) {
-         this.c = i;
-     }
 diff --git a/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java b/src/test/java/net/minecraft/server/NetworkProtocolReadTest.java
 new file mode 100644
 index 0000000000000000000000000000000000000000..1c885d9ecc31c5892d86f97cbced35cf044e3e36
@@ -1818,5 +1628,195 @@ index 0000000000000000000000000000000000000000..1d9ea15faf526aff99d47d8ee8be0737
 +        } finally {
 +            prefix.release();
 +        }
++    }
++}
+diff --git a/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..95d7503f07a488ca5183eed5183d1daa884f7ef3
+--- /dev/null
++++ b/src/test/java/net/minecraft/server/PlayerGameModeUpdatesTest.java
+@@ -0,0 +1,184 @@
++package net.minecraft.server;
++
++import com.mojang.authlib.GameProfile;
++import io.netty.buffer.ByteBuf;
++import io.netty.buffer.Unpooled;
++import org.bukkit.Bukkit;
++import org.bukkit.Server;
++import org.bukkit.craftbukkit.entity.CraftPlayer;
++import org.bukkit.entity.Player;
++import org.bukkit.plugin.SimplePluginManager;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.BeforeClass;
++import org.junit.Test;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Proxy;
++import java.util.*;
++import static org.junit.Assert.*;
++
++public class PlayerGameModeUpdatesTest extends AbstractTestingBase {
++    @BeforeClass
++    public static void initializePlayerWrappers() throws Exception {
++        Server previous = Bukkit.getServer();
++        SimplePluginManager manager = new SimplePluginManager(null, null);
++        Server proxy = (Server) Proxy.newProxyInstance(Server.class.getClassLoader(), new Class<?>[]{Server.class},
++                (object, method, arguments) -> {
++                    if (method.getName().equals("getPluginManager")) return manager;
++                    return method.invoke(previous, arguments);
++                });
++        set(Bukkit.class, null, "server", proxy);
++        try {
++            Class.forName(CraftPlayer.class.getName(), true, CraftPlayer.class.getClassLoader());
++        } finally {
++            set(Bukkit.class, null, "server", previous);
++        }
++    }
++
++    @Test
++    public void repeatedOrdinaryTransitionsKeepOwnerImmediateAndPublishOnlyTheFinalObserverValue() throws Exception {
++        TestList list = list();
++        TestPlayer source = player("source");
++        TestPlayer viewer = player("viewer");
++        list.players.addAll(Arrays.asList(source, viewer));
++        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
++        list.sendGameModeUpdate(source, true);
++        source.mode(WorldSettings.EnumGamemode.ADVENTURE);
++        list.sendGameModeUpdate(source, true);
++        assertEquals(2, source.connection().packets.size());
++        assertTrue(viewer.connection().packets.isEmpty());
++
++        list.flushGameModeUpdates();
++
++        assertEquals(1, viewer.connection().packets.size());
++        assertEquals(Collections.singletonMap(source.getUniqueID(), WorldSettings.EnumGamemode.ADVENTURE),
++                modes(viewer.connection().packets.get(0)));
++        assertEquals(2, source.connection().packets.size());
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++    }
++
++    @Test
++    public void eachViewerReceivesOnlyVisibleEntries() throws Exception {
++        TestList list = list();
++        TestPlayer first = player("first"), second = player("second"), viewer = player("viewer");
++        list.players.addAll(Arrays.asList(first, second, viewer));
++        viewer.craft.hidden.add(first.getUniqueID());
++        list.sendGameModeUpdate(first, true);
++        list.sendGameModeUpdate(second, true);
++        list.flushGameModeUpdates();
++
++        assertEquals(Collections.singleton(second.getUniqueID()), modes(viewer.connection().packets.get(0)).keySet());
++        assertEquals(Collections.singleton(second.getUniqueID()), modes(first.connection().packets.get(1)).keySet());
++        assertEquals(Collections.singleton(first.getUniqueID()), modes(second.connection().packets.get(1)).keySet());
++    }
++
++    @Test
++    public void immediateModesDiscardAnEarlierDeferredValueAndDisconnectedSourcesAreOmitted() throws Exception {
++        TestList list = list();
++        TestPlayer source = player("source"), viewer = player("viewer");
++        list.players.addAll(Arrays.asList(source, viewer));
++        list.sendGameModeUpdate(source, true);
++        source.mode(WorldSettings.EnumGamemode.SPECTATOR);
++        list.sendGameModeUpdate(source, false);
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++        assertEquals(WorldSettings.EnumGamemode.SPECTATOR, modes(viewer.connection().packets.get(0)).get(source.getUniqueID()));
++
++        source.mode(WorldSettings.EnumGamemode.SURVIVAL);
++        list.sendGameModeUpdate(source, true);
++        list.players.remove(source);
++        list.flushGameModeUpdates();
++        assertEquals(1, viewer.connection().packets.size());
++    }
++
++    private static Map<UUID, WorldSettings.EnumGamemode> modes(Packet packet) throws Exception {
++        ByteBuf buffer = Unpooled.buffer();
++        try {
++            PacketDataSerializer bytes = new PacketDataSerializer(buffer);
++            ((PacketPlayOutPlayerInfo) packet).b(bytes);
++            assertEquals(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.UPDATE_GAME_MODE,
++                    bytes.a(PacketPlayOutPlayerInfo.EnumPlayerInfoAction.class));
++            int count = bytes.e();
++            Map<UUID, WorldSettings.EnumGamemode> result = new LinkedHashMap<>();
++            for (int index = 0; index < count; index++)
++                result.put(bytes.g(), WorldSettings.EnumGamemode.getById(bytes.e()));
++            assertEquals(0, bytes.readableBytes());
++            return result;
++        } finally {
++            buffer.release();
++        }
++    }
++
++    private static TestList list() throws Exception {
++        TestList list = allocate(TestList.class);
++        set(PlayerList.class, list, "players", new ArrayList<EntityPlayer>());
++        set(PlayerList.class, list, "pendingGameModeUpdates", new LinkedHashMap<UUID, EntityPlayer>());
++        return list;
++    }
++
++    private static TestPlayer player(String name) throws Exception {
++        TestPlayer player = allocate(TestPlayer.class);
++        player.profile = new GameProfile(UUID.randomUUID(), name);
++        player.craft = allocate(TestCraftPlayer.class);
++        player.craft.id = player.profile.getId();
++        player.craft.hidden = new HashSet<>();
++        TestConnection connection = allocate(TestConnection.class);
++        connection.packets = new ArrayList<>();
++        player.playerConnection = connection;
++        set(EntityPlayer.class, player, "playerInteractManager", new TestInteraction());
++        return player;
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static void set(Class<?> owner, Object target, String name, Object value) throws Exception {
++        Field field = owner.getDeclaredField(name);
++        field.setAccessible(true);
++        field.set(target, value);
++    }
++
++    private static class TestList extends PlayerList {
++        private TestList() { super(null); }
++        @Override public EntityPlayer a(UUID id) {
++            for (EntityPlayer player : this.players) if (player.getUniqueID().equals(id)) return player;
++            return null;
++        }
++    }
++
++    private static class TestPlayer extends EntityPlayer {
++        private GameProfile profile;
++        private TestCraftPlayer craft;
++        private TestPlayer() { super(null, null, null, null); }
++        @Override public GameProfile getProfile() { return this.profile; }
++        @Override public UUID getUniqueID() { return this.profile.getId(); }
++        @Override public CraftPlayer getBukkitEntity() { return this.craft; }
++        private TestConnection connection() { return (TestConnection) this.playerConnection; }
++        private void mode(WorldSettings.EnumGamemode mode) { ((TestInteraction) this.playerInteractManager).mode = mode; }
++    }
++
++    private static class TestCraftPlayer extends CraftPlayer {
++        private UUID id;
++        private Set<UUID> hidden;
++        private TestCraftPlayer() { super(null, null); }
++        @Override public UUID getUniqueId() { return this.id; }
++        @Override public boolean canSee(Player other) { return !this.hidden.contains(other.getUniqueId()); }
++    }
++
++    private static class TestInteraction extends PlayerInteractManager {
++        private WorldSettings.EnumGamemode mode = WorldSettings.EnumGamemode.SURVIVAL;
++        private TestInteraction() { super(null); }
++        @Override public WorldSettings.EnumGamemode getGameMode() { return this.mode; }
++    }
++
++    private static class TestConnection extends PlayerConnection {
++        private List<Packet> packets;
++        private TestConnection() { super(null, null, null); }
++        @Override public void sendPacket(Packet packet) { this.packets.add(packet); }
 +    }
 +}

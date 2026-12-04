@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: MythicLand Network <dev@mythicland.local>
+Date: Thu, 3 Dec 2026 16:21:51 +0800
+Subject: [PATCH] Reduce dense living query array copies
+
+
+diff --git a/src/main/java/net/minecraft/server/World.java b/src/main/java/net/minecraft/server/World.java
+index 66a2738186c1ff9463cd2b6d245863abfbb395aa..d9a2edaded595a831ef3953c3da6e79995f2e6f3 100644
+--- a/src/main/java/net/minecraft/server/World.java
++++ b/src/main/java/net/minecraft/server/World.java
+@@ -2864,7 +2864,7 @@ public abstract class World implements IBlockAccess {
+         int j = MathHelper.floor((axisalignedbb.d + 2.0D) / 16.0D);
+         int k = MathHelper.floor((axisalignedbb.c - 2.0D) / 16.0D);
+         int l = MathHelper.floor((axisalignedbb.f + 2.0D) / 16.0D);
+-        ArrayList arraylist = Lists.newArrayList();
++        ArrayList<T> arraylist = oclass == EntityLiving.class ? new LivingEntityQueryList<T>() : new ArrayList<T>(); // PandaSpigot
+ 
+         for (int i1 = i; i1 <= j; ++i1) {
+             for (int j1 = k; j1 <= l; ++j1) {
+@@ -2877,6 +2877,21 @@ public abstract class World implements IBlockAccess {
+         return arraylist;
+     }
+ 
++    // PandaSpigot start - Reduce repeated backing-array copies in dense living-entity searches.
++    private static final class LivingEntityQueryList<T> extends ArrayList<T> {
++        private int growthCapacity = 10;
++
++        @Override
++        public boolean add(T entity) {
++            if (this.size() == this.growthCapacity) {
++                this.growthCapacity = this.growthCapacity <= Integer.MAX_VALUE / 2 ? this.growthCapacity * 2 : Integer.MAX_VALUE;
++                this.ensureCapacity(this.growthCapacity);
++            }
++            return super.add(entity);
++        }
++    }
++    // PandaSpigot end
++
+     public <T extends Entity> T a(Class<? extends T> oclass, AxisAlignedBB axisalignedbb, T t0) {
+         List list = this.a(oclass, axisalignedbb);
+         Entity entity = null;
+diff --git a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+index a350855cb4b879fbe4881e1878c8656f0eb86218..253afcde67a863c40f0345d2b3e76a9c2363dcef 100644
+--- a/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
++++ b/src/test/java/net/minecraft/server/WorldEntityCollisionTest.java
+@@ -1,5 +1,6 @@
+ package net.minecraft.server;
+ 
++import com.google.common.base.Predicate;
+ import java.lang.reflect.Field;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+@@ -153,6 +154,50 @@ public class WorldEntityCollisionTest extends AbstractTestingBase {
+         assertTrue(found.isEmpty());
+     }
+ 
++    @Test
++    public void denseLivingQueriesPreserveOrderFiltersAndIndependentMutableResults() throws Exception {
++        QueryWorld world = allocate(QueryWorld.class);
++        world.chunk = new Chunk(null, 0, 0);
++        List<EntityLiving> expected = new ArrayList<>();
++        for (int i = 0; i < 100; i++) {
++            EntityPlayer player = player(WorldSettings.EnumGamemode.SURVIVAL);
++            player.a(new AxisAlignedBB(4, 0, 4, 5, 1, 5));
++            world.chunk.a(player);
++            expected.add(player);
++        }
++        AxisAlignedBB area = new AxisAlignedBB(4, -1, 4, 6, 2, 6);
++        List<EntityLiving> found = world.a(EntityLiving.class, area, (Predicate<EntityLiving>) null);
++        assertEquals(expected, found);
++        List<EntityLiving> filtered = world.a(EntityLiving.class, area, (Predicate<EntityLiving>) entity -> entity != expected.get(0));
++        assertEquals(expected.subList(1, expected.size()), filtered);
++
++        found.remove(0);
++        found.add(0, expected.get(0));
++        found.clear();
++        assertEquals("Changing one result must not change another result or chunk membership",
++                expected.subList(1, expected.size()), filtered);
++        assertEquals(expected, world.a(EntityLiving.class, area, (Predicate<EntityLiving>) null));
++        assertTrue(world.a(EntityLiving.class, area, (Predicate<EntityLiving>) entity -> false).isEmpty());
++    }
++
++    private static final class QueryWorld extends WorldServer {
++        private Chunk chunk;
++
++        private QueryWorld() {
++            super(null, null, null, 0, null, null, null);
++        }
++
++        @Override
++        public boolean isChunkLoaded(int x, int z, boolean allowEmpty) {
++            return x == 0 && z == 0;
++        }
++
++        @Override
++        public Chunk getChunkAt(int x, int z) {
++            return this.chunk;
++        }
++    }
++
+     private static final class CollidableItem extends EntityItem {
+         private CollidableItem() {
+             super((World) null);

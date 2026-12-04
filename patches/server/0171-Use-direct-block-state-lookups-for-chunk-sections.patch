@@ -3,8 +3,9 @@ From: Local Performance <local@localhost>
 Date: Fri, 20 Nov 2026 20:59:00 +0800
 Subject: [PATCH] Use direct block state lookups for chunk sections
 
+
 diff --git a/src/main/java/net/minecraft/server/Block.java b/src/main/java/net/minecraft/server/Block.java
-index a784e04a0..ec810f25c 100644
+index a784e04a09ffac4d09415353084aea3fd5451d9c..ec810f25cb76a5f69ad9626075803c72c76d604a 100644
 --- a/src/main/java/net/minecraft/server/Block.java
 +++ b/src/main/java/net/minecraft/server/Block.java
 @@ -8,7 +8,22 @@ public class Block {
@@ -32,7 +33,7 @@ index a784e04a0..ec810f25c 100644
      public static final Block.StepSound e = new Block.StepSound("stone", 1.0F, 1.0F);
      public static final Block.StepSound f = new Block.StepSound("wood", 1.0F, 1.0F);
 diff --git a/src/main/java/net/minecraft/server/ChunkSection.java b/src/main/java/net/minecraft/server/ChunkSection.java
-index 907c57b8c..c9380dd20 100644
+index 907c57b8cc6eba92597e5c2819bc972b05fd366b..c9380dd2045b3ba87c7b800993048e0038d8505b 100644
 --- a/src/main/java/net/minecraft/server/ChunkSection.java
 +++ b/src/main/java/net/minecraft/server/ChunkSection.java
 @@ -33,9 +33,7 @@ public class ChunkSection {
