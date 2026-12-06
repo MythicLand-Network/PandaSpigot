@@ -60,10 +60,13 @@ worlds; explicit Bukkit unloads and full saves retain their immediate paths.
 Login and chunk I/O budgets are checked between operations; one login or chunk
 completion can exceed its time limit.
 
-Each player independently sends one chunk batch per tick, prioritizing their
+Each player independently sends up to two chunk batches per tick, prioritizing their
 current chunk and its eight neighbors. Outer batches use the world's
-`max-bulk-chunks` limit. Tile entities and tracked entities follow their chunk
-packet. Chunk sending has no shared byte, count or time budget, and nearby
+`max-bulk-chunks` limit, capped at ten chunks per packet. Connection backpressure
+is checked before each batch; sending stops when no queued chunks make progress.
+The optional outer-chunk pacing budgets still apply across both batches.
+Tile entities and tracked entities follow their chunk
+packet. Outside optional outer pacing, chunk sending has no shared byte, count or time budget, and nearby
 batches do not borrow allowance from later ticks. The former
 `chunkSendMaxChunksPerTick`, `chunkSendMaxMillisPerTick` and
 `chunkSendMaxBytesPerTick` settings no longer control chunk sending.

@@ -1,0 +1,156 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sat, 5 Dec 2026 18:45:44 +0800
+Subject: [PATCH] Send up to two bounded chunk batches per player tick
+
+
+diff --git a/src/main/java/net/minecraft/server/EntityPlayer.java b/src/main/java/net/minecraft/server/EntityPlayer.java
+index 8d6e9b76f40479e866833a2a634563b8fecff1d9..e0a897ebdb8cdb10ae112b5bdeed55ef8d850ad6 100644
+--- a/src/main/java/net/minecraft/server/EntityPlayer.java
++++ b/src/main/java/net/minecraft/server/EntityPlayer.java
+@@ -267,7 +267,7 @@ public class EntityPlayer extends EntityHuman implements ICrafting {
+     int sendQueuedChunks(int maxOuterChunks) {
+         List<ChunkCoordIntPair> nearby = this.u().getPlayerChunkMap().getPendingNearbyChunks(this);
+         boolean prioritizeNearby = !nearby.isEmpty();
+-        int batchSize = prioritizeNearby ? nearby.size() : Math.min(this.world.spigotConfig.maxBulkChunk, maxOuterChunks);
++        int batchSize = Math.min(10, prioritizeNearby ? nearby.size() : Math.min(this.world.spigotConfig.maxBulkChunk, maxOuterChunks));
+         if (batchSize <= 0) return 0;
+         ArrayList arraylist = Lists.newArrayList();
+         Iterator iterator1 = (prioritizeNearby ? nearby : this.chunkCoordIntPairQueue).iterator();
+diff --git a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
+index c12d7b7d3e7d9e34ac2b44fa2ba803b26ea86bbf..d046b56bc9f24b4fb2b6a75a8047931bbb1bcabe 100644
+--- a/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
++++ b/src/main/java/net/minecraft/server/PlayerChunkSendQueue.java
+@@ -9,6 +9,7 @@ import java.util.Map;
+ import java.util.UUID;
+ 
+ public final class PlayerChunkSendQueue {
++    private static final int MAX_PACKETS_PER_PLAYER_PER_TICK = 2;
+     private static final int OUTER_SEND_INTERVAL_TICKS = 3;
+     private static final int MAX_OUTER_CHUNKS_PER_BATCH = 4;
+     private static final int MAX_OUTER_CHUNKS_PER_TICK = 10;
+@@ -38,19 +39,25 @@ public final class PlayerChunkSendQueue {
+             this.pending.remove(player.getUniqueID());
+             if (server.getPlayerList().a(player.getUniqueID()) != player || player.playerConnection == null
+                 || !player.playerConnection.networkManager.g() || player.chunkCoordIntPairQueue.isEmpty()) continue;
+-            if (player.playerConnection.networkManager.canSendChunks(config.chunkSendMaxPendingBytes)) {
+-                int maxOuterChunks = outerChunkLimit(config, player, MinecraftServer.currentTick);
++            int maxOuterChunks = outerChunkLimit(config, player, MinecraftServer.currentTick);
++            boolean sentPacedOuterChunks = false;
++            for (int packet = 0; packet < MAX_PACKETS_PER_PLAYER_PER_TICK && !player.chunkCoordIntPairQueue.isEmpty(); packet++) {
++                if (!player.playerConnection.networkManager.canSendChunks(config.chunkSendMaxPendingBytes)) break;
++                int queuedBeforeSend = player.chunkCoordIntPairQueue.size();
+                 if (maxOuterChunks == Integer.MAX_VALUE) {
+                     player.sendQueuedChunks(maxOuterChunks);
+                 } else {
+                     int sentCount = player.sendQueuedChunks(Math.min(maxOuterChunks, outerChunksRemaining));
+                     if (sentCount > 0) {
++                        maxOuterChunks -= sentCount;
+                         outerChunksRemaining -= sentCount;
+                         player.outerChunkPacingUntilTick = MinecraftServer.currentTick + OUTER_PACING_TICKS;
+-                        playersWithOuterSends.add(player);
++                        sentPacedOuterChunks = true;
+                     }
+                 }
++                if (player.chunkCoordIntPairQueue.size() >= queuedBeforeSend) break;
+             }
++            if (sentPacedOuterChunks) playersWithOuterSends.add(player);
+             if (!player.chunkCoordIntPairQueue.isEmpty()) this.pending.put(player.getUniqueID(), player);
+         }
+         for (EntityPlayer player : playersWithOuterSends) {
+diff --git a/src/test/java/net/minecraft/server/ChunkNetworkTest.java b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+index 50264db24a26c512d8dbecf0b8d2a72d2c1e4bae..91cba30fab473d3f6ad483f61b375f97cf65ec38 100644
+--- a/src/test/java/net/minecraft/server/ChunkNetworkTest.java
++++ b/src/test/java/net/minecraft/server/ChunkNetworkTest.java
+@@ -600,6 +600,64 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+         }
+     }
+ 
++    @Test
++    public void eachPlayerSendsAtMostTwoBatchesAndRechecksBackpressureBeforeTheSecond() throws Exception {
++        Field configField = PandaSpigotConfig.class.getDeclaredField("config");
++        configField.setAccessible(true);
++        Object previousConfig = configField.get(null);
++        List<EmbeddedChannel> channels = new ArrayList<>();
++        try {
++            configField.set(null, new PandaSpigotConfig());
++            DedicatedServer server = allocate(DedicatedServer.class);
++            DedicatedPlayerList playerList = allocate(DedicatedPlayerList.class);
++            Map<UUID, EntityPlayer> online = new HashMap<>();
++            Field playersById = PlayerList.class.getDeclaredField("j");
++            playersById.setAccessible(true);
++            playersById.set(playerList, online);
++            server.a(playerList);
++            PlayerChunkSendQueue queue = new PlayerChunkSendQueue();
++            List<SendingPlayer> players = new ArrayList<>();
++            for (int index = 0; index < 4; index++) {
++                SendingPlayer player = allocate(SendingPlayer.class);
++                player.id = UUID.randomUUID();
++                player.blockAfterFirstBatch = index == 2;
++                player.noProgress = index == 3;
++                List<ChunkCoordIntPair> pending = new LinkedList<>();
++                for (int x = 0; x < 35; x++) pending.add(new ChunkCoordIntPair(x, 0));
++                Field pendingChunks = EntityPlayer.class.getDeclaredField("chunkCoordIntPairQueue");
++                pendingChunks.setAccessible(true);
++                pendingChunks.set(player, pending);
++                EmbeddedChannel channel = new EmbeddedChannel();
++                channels.add(channel);
++                NetworkManager network = new NetworkManager(EnumProtocolDirection.SERVERBOUND);
++                network.channel = channel;
++                player.playerConnection = allocate(PlayerConnection.class);
++                set(player.playerConnection, "networkManager", network);
++                online.put(player.id, player);
++                players.add(player);
++                queue.add(player);
++            }
++            queue.tick(server);
++            assertEquals(20, players.get(0).sent);
++            assertEquals(20, players.get(1).sent);
++            assertEquals(10, players.get(2).sent);
++            assertEquals(1, players.get(2).batches);
++            assertEquals(0, players.get(3).sent);
++            assertEquals(1, players.get(3).batches);
++            channels.get(2).unsafe().outboundBuffer().setUserDefinedWritability(1, true);
++            queue.tick(server);
++            assertEquals(35, players.get(0).sent);
++            assertEquals(35, players.get(1).sent);
++            assertEquals(30, players.get(2).sent);
++            assertEquals(3, players.get(2).batches);
++            queue.tick(server);
++            assertEquals(35, players.get(2).sent);
++        } finally {
++            for (EmbeddedChannel channel : channels) channel.finishAndReleaseAll();
++            configField.set(null, previousConfig);
++        }
++    }
++
+     @Test
+     public void teleportPacingStaggersOuterBatchesAndReturnsToNormalAfterExpiry() throws Exception {
+         Field configField = PandaSpigotConfig.class.getDeclaredField("config");
+@@ -711,6 +769,9 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+         private UUID id;
+         private int sent;
+         private boolean nearby;
++        private int batches;
++        private boolean blockAfterFirstBatch;
++        private boolean noProgress;
+ 
+         private SendingPlayer() {
+             super(null, null, null, null);
+@@ -723,10 +784,15 @@ public class ChunkNetworkTest extends AbstractTestingBase {
+ 
+         @Override
+         int sendQueuedChunks(int maxOuterChunks) {
++            this.batches++;
++            if (this.noProgress) return 0;
+             int count = this.nearby ? this.chunkCoordIntPairQueue.size()
+-                    : Math.min(this.chunkCoordIntPairQueue.size(), maxOuterChunks);
++                    : Math.min(10, Math.min(this.chunkCoordIntPairQueue.size(), maxOuterChunks));
+             this.sent += count;
+             this.chunkCoordIntPairQueue.subList(0, count).clear();
++            if (this.blockAfterFirstBatch && this.batches == 1) {
++                this.playerConnection.networkManager.channel.unsafe().outboundBuffer().setUserDefinedWritability(1, false);
++            }
+             return this.nearby ? 0 : count;
+         }
+     }
