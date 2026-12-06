@@ -1,0 +1,210 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ShanguanLinG <bilibiliShanguanLinG@outlook.com>
+Date: Sun, 6 Dec 2026 21:55:00 +0800
+Subject: [PATCH] Avoid coordinate allocations in AntiXray encoding
+
+
+diff --git a/src/main/java/org/spigotmc/AntiXray.java b/src/main/java/org/spigotmc/AntiXray.java
+index c2ad90c820b92cea823f7b3d92787854d3c5ca71..95389d75aa042f014e240b44fdbac0b3873cedac 100644
+--- a/src/main/java/org/spigotmc/AntiXray.java
++++ b/src/main/java/org/spigotmc/AntiXray.java
+@@ -165,13 +165,13 @@ public class AntiXray
+                                 if ( obfuscateBlocks[blockId] )
+                                 {
+                                     // The world isn't loaded, bail out
+-                                    if ( !isLoaded( world, new BlockPosition( startX + x, ( i << 4 ) + y, startZ + z ), initialRadius ) )
++                                    if ( !isLoaded( world, startX + x, ( i << 4 ) + y, startZ + z, initialRadius ) ) // PandaSpigot
+                                     {
+                                         index++;
+                                         continue;
+                                     }
+                                     // On the otherhand, if radius is 0, or the nearby blocks are all non air, we can obfuscate
+-                                    if ( !hasTransparentBlockAdjacent( world, new BlockPosition( startX + x, ( i << 4 ) + y, startZ + z ), initialRadius ) )
++                                    if ( !hasTransparentBlockAdjacent( world, startX + x, ( i << 4 ) + y, startZ + z, initialRadius ) ) // PandaSpigot
+                                     {
+                                         int newId = blockId;
+                                         switch ( world.spigotConfig.engineMode )
+@@ -232,29 +232,31 @@ public class AntiXray
+         }
+     }
+ 
+-    private static boolean isLoaded(World world, BlockPosition position, int radius)
++    // PandaSpigot start - Keep obfuscation's recursive neighbor scans allocation-free
++    private static boolean isLoaded(World world, int x, int y, int z, int radius)
+     {
+-        return world.isLoaded( position )
++        return world.getChunkIfLoaded( x >> 4, z >> 4 ) != null
+                 && ( radius == 0 ||
+-                ( isLoaded( world, position.east(), radius - 1 )
+-                && isLoaded( world, position.west(), radius - 1 )
+-                && isLoaded( world, position.up(), radius - 1 )
+-                && isLoaded( world, position.down(), radius - 1 )
+-                && isLoaded( world, position.south(), radius - 1 )
+-                && isLoaded( world, position.north(), radius - 1 ) ) );
++                ( isLoaded( world, x + 1, y, z, radius - 1 )
++                && isLoaded( world, x - 1, y, z, radius - 1 )
++                && isLoaded( world, x, y + 1, z, radius - 1 )
++                && isLoaded( world, x, y - 1, z, radius - 1 )
++                && isLoaded( world, x, y, z + 1, radius - 1 )
++                && isLoaded( world, x, y, z - 1, radius - 1 ) ) );
+     }
+ 
+-    private static boolean hasTransparentBlockAdjacent(World world, BlockPosition position, int radius)
++    private static boolean hasTransparentBlockAdjacent(World world, int x, int y, int z, int radius)
+     {
+-        return !isSolidBlock(world.getType(position, false).getBlock()) /* isSolidBlock */
++        return !isSolidBlock(world.getType(x, y, z, false).getBlock())
+                 || ( radius > 0
+-                && ( hasTransparentBlockAdjacent( world, position.east(), radius - 1 )
+-                || hasTransparentBlockAdjacent( world, position.west(), radius - 1 )
+-                || hasTransparentBlockAdjacent( world, position.up(), radius - 1 )
+-                || hasTransparentBlockAdjacent( world, position.down(), radius - 1 )
+-                || hasTransparentBlockAdjacent( world, position.south(), radius - 1 )
+-                || hasTransparentBlockAdjacent( world, position.north(), radius - 1 ) ) );
++                && ( hasTransparentBlockAdjacent( world, x + 1, y, z, radius - 1 )
++                || hasTransparentBlockAdjacent( world, x - 1, y, z, radius - 1 )
++                || hasTransparentBlockAdjacent( world, x, y + 1, z, radius - 1 )
++                || hasTransparentBlockAdjacent( world, x, y - 1, z, radius - 1 )
++                || hasTransparentBlockAdjacent( world, x, y, z + 1, radius - 1 )
++                || hasTransparentBlockAdjacent( world, x, y, z - 1, radius - 1 ) ) );
+     }
++    // PandaSpigot end
+ 
+     private static boolean isSolidBlock(Block block) {
+         // Mob spawners are treated as solid blocks as far as the
+diff --git a/src/test/java/org/spigotmc/AntiXrayTest.java b/src/test/java/org/spigotmc/AntiXrayTest.java
+new file mode 100644
+index 0000000000000000000000000000000000000000..d81f70d0842ed0a76bbdc4743c3d62271839bdee
+--- /dev/null
++++ b/src/test/java/org/spigotmc/AntiXrayTest.java
+@@ -0,0 +1,130 @@
++package org.spigotmc;
++
++import java.lang.reflect.Field;
++import java.util.Arrays;
++import net.minecraft.server.BlockPosition;
++import net.minecraft.server.Blocks;
++import net.minecraft.server.Chunk;
++import net.minecraft.server.IBlockData;
++import net.minecraft.server.WorldServer;
++import org.bukkit.World;
++import org.bukkit.craftbukkit.CraftWorld;
++import org.bukkit.support.AbstractTestingBase;
++import org.junit.Test;
++
++import static org.junit.Assert.assertEquals;
++
++public class AntiXrayTest extends AbstractTestingBase {
++    @Test
++    public void obfuscationPreservesExposureAndUnloadedEdgesInBothEngines() throws Exception {
++        for (int engine = 1; engine <= 2; engine++) {
++            for (int chunkX : new int[]{-1, 0}) {
++                for (int section : new int[]{0, 1, 15}) {
++                    for (World.Environment environment : World.Environment.values()) {
++                        QueryWorld world = allocate(QueryWorld.class);
++                        SpigotWorldConfig config = allocate(SpigotWorldConfig.class);
++                        config.antiXray = true;
++                        config.engineMode = engine;
++                        config.hiddenBlocks = Arrays.asList(56);
++                        config.replaceBlocks = Arrays.asList(1);
++                        Field field = net.minecraft.server.World.class.getDeclaredField("spigotConfig");
++                        field.setAccessible(true);
++                        field.set(world, config);
++                        world.environment = environment;
++                        world.chunkX = chunkX;
++                        world.chunk = new Chunk(null, chunkX, 0);
++                        world.transparent = new BlockPosition((chunkX << 4) + 8, (section << 4) + 8, 8);
++                        int originalId = engine == 1 ? 56 : 1;
++                        byte[] buffer = new byte[8192];
++                        for (int index = 0; index < 4096; index++) {
++                            int state = originalId << 4 | 5;
++                            buffer[index * 2] = (byte) state;
++                            buffer[index * 2 + 1] = (byte) (state >>> 8);
++                        }
++                        new AntiXray(config).obfuscate(chunkX, 0, 1 << section, buffer, world);
++                        for (int index = 0; index < 4096; index++) {
++                            int x = index & 15;
++                            int y = (section << 4) + (index >> 8);
++                            int z = index >> 4 & 15;
++                            boolean exposed = Math.abs(x - 8) + Math.abs(y - world.transparent.getY())
++                                    + Math.abs(z - 8) <= 1;
++                            // The east neighboring chunk is absent, so its boundary stays untouched.
++                            int expected = originalId << 4 | 5;
++                            if (!exposed && x != 15) {
++                                int replacement = 56;
++                                if (engine == 1) {
++                                    replacement = 1;
++                                    if (environment == World.Environment.NETHER) replacement = 87;
++                                    if (environment == World.Environment.THE_END) replacement = 121;
++                                }
++                                expected = replacement << 4;
++                            }
++                            int actual = buffer[index * 2] & 255 | (buffer[index * 2 + 1] & 255) << 8;
++                            assertEquals("engine=" + engine + ", section=" + section + ", index=" + index,
++                                    expected, actual);
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    private static <T> T allocate(Class<T> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field field = unsafe.getDeclaredField("theUnsafe");
++        field.setAccessible(true);
++        return type.cast(unsafe.getMethod("allocateInstance", Class.class).invoke(field.get(null), type));
++    }
++
++    private static final class QueryWorld extends WorldServer {
++        private World.Environment environment;
++        private BlockPosition transparent;
++        private Chunk chunk;
++        private int chunkX;
++
++        private QueryWorld() {
++            super(null, null, null, 0, null, null, null);
++        }
++
++        @Override
++        public CraftWorld getWorld() {
++            try {
++                EnvironmentWorld world = allocate(EnvironmentWorld.class);
++                world.environment = this.environment;
++                return world;
++            } catch (Exception exception) {
++                throw new AssertionError(exception);
++            }
++        }
++
++        @Override
++        public Chunk getChunkIfLoaded(int x, int z) {
++            return x > this.chunkX ? null : this.chunk;
++        }
++
++        @Override
++        public IBlockData getType(BlockPosition position, boolean useCaptured) {
++            return this.getType(position.getX(), position.getY(), position.getZ(), useCaptured);
++        }
++
++        @Override
++        public IBlockData getType(int x, int y, int z, boolean useCaptured) {
++            if (x == this.transparent.getX() && y == this.transparent.getY() && z == this.transparent.getZ())
++                return Blocks.AIR.getBlockData();
++            return Blocks.STONE.getBlockData();
++        }
++    }
++
++    private static final class EnvironmentWorld extends CraftWorld {
++        private World.Environment environment;
++
++        private EnvironmentWorld() {
++            super(null, null, null);
++        }
++
++        @Override
++        public World.Environment getEnvironment() {
++            return this.environment;
++        }
++    }
++}
